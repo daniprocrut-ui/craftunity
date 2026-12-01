@@ -2944,6 +2944,14 @@ public partial class MainWindow : Window
         };
         var kindButtons = new List<(string Key, Button Button)>();
         string currentKind = "mod";
+        var filters = new Dictionary<string, string> { ["mod"] = "", ["resourcepack"] = "", ["shader"] = "" };
+        var queryBox = new TextBox
+        {
+            MinHeight = 34,
+            Padding = new Thickness(12, 6, 12, 6),
+            Margin = new Thickness(0, 0, 0, 10),
+            ToolTip = "Поиск по названию и описанию: моды, ресурспаки, шейдеры",
+        };
         void PaintTab(Button button, bool on)
         {
             // Style задаёт 15 px и MinWidth 110 — для вкладок сбрасываем явно.
@@ -2982,6 +2990,7 @@ public partial class MainWindow : Window
         var topArea = new StackPanel();
         topArea.Children.Add(bar);
         topArea.Children.Add(kindTabs);
+        topArea.Children.Add(queryBox);
         Grid.SetRow(topArea, 1);
         root.Children.Add(topArea);
 
@@ -3075,14 +3084,22 @@ public partial class MainWindow : Window
 
                 listPanel.Children.Clear();
                 var nounGen = currentKind == "mod" ? "модов" : currentKind == "shader" ? "шейдеров" : "ресурспаков";
+                var needle = filters.TryGetValue(currentKind, out var f) ? f.Trim() : "";
+                var shownItems = needle.Length == 0
+                    ? items
+                    : items.Where(i => (i.Title ?? "").IndexOf(needle, StringComparison.CurrentCultureIgnoreCase) >= 0
+                                       || (i.Label ?? "").IndexOf(needle, StringComparison.CurrentCultureIgnoreCase) >= 0
+                                       || (i.File ?? "").IndexOf(needle, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
                 status.Text = items.Count == 0
                     ? $"Нет {nounGen}. Нажмите «+», чтобы найти, или «Установить из файла»."
-                    : char.ToUpper(nounGen[0]) + nounGen.Substring(1) + ": " + items.Count;
+                    : shownItems.Count == items.Count
+                        ? char.ToUpper(nounGen[0]) + nounGen.Substring(1) + ": " + items.Count
+                        : $"Найдено: {shownItems.Count} из {items.Count}";
                 // Шапка берётся из карточки на момент открытия и врёт после перезагрузки.
                 sub.Text = card.Path + "   ·   " + (items.Count == 0
                     ? "нет " + nounGen
                     : items.Count + " " + nounGen);
-                foreach (var item in items)
+                foreach (var item in shownItems)
                 {
                     var tile = new Border
                     {
@@ -3233,6 +3250,20 @@ public partial class MainWindow : Window
         };
 
         plus.Click += (_, _) => OpenPackSearch(card, Reload, currentKind);
+        queryBox.TextChanged += (_, _) =>
+        {
+            filters[currentKind] = queryBox.Text ?? "";
+            if (reloadNow is not null) _ = reloadNow();
+        };
+        queryBox.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            if (!string.IsNullOrEmpty(queryBox.Text))
+            {
+                queryBox.Clear();
+                e.Handled = true;
+            }
+        };
 
         window.Content = root;
         window.KeyDown += (_, e) =>
@@ -3573,6 +3604,7 @@ public partial class MainWindow : Window
         {
             if (e.Key == Key.Escape) window.Close();
         };
+
         window.Content = root;
         window.Loaded += async (_, _) =>
         {
