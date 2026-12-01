@@ -145,7 +145,7 @@ def project_info(project_id: str) -> dict:
     }
 
 
-def _hit(mod: dict) -> dict:
+def _hit(mod: dict, kind: str = "mod") -> dict:
     mod_id = mod.get("id")
     logo = mod.get("logo") or {}
     links = mod.get("links") or {}
@@ -164,8 +164,13 @@ def _hit(mod: dict) -> dict:
         "icon_hd": logo.get("thumbnailUrl") or "",
         "categories": [str(c.get("name") or "") for c in (mod.get("categories") or [])],
         "source": "curseforge",
-        "project_type": "mod",
+        "project_type": kind,
         "versions": mod.get("latestFilesIndexes") or [],
+        # Loader берётся из latestFilesIndexes, где загрузчик записан числом.
+        "file_loaders": sorted({
+            entry.get("modLoader") for entry in (mod.get("latestFilesIndexes") or [])
+            if entry.get("modLoader")
+        }),
     }
 
 
@@ -194,7 +199,8 @@ def search(
     if kind == "mod" and loader_type:
         params["modLoaderType"] = loader_type
     data = _get("/mods/search", params)
-    hits = [_hit(mod) for mod in (data.get("data") or [])]
+    # classId уже отфильтровал выдачу; тип передаём дальше, чтобы карточки не считались модами.
+    hits = [_hit(mod, kind) for mod in (data.get("data") or [])]
     total = (data.get("pagination") or {}).get("totalCount") or len(hits)
     return {"hits": hits, "total_hits": total, "offset": offset, "limit": params["pageSize"]}
 

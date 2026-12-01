@@ -3541,7 +3541,9 @@ public partial class MainWindow : Window
                         }
                         catch (Exception exc)
                         {
+                            // Причина ставится на саму кнопку: строку состояния легко не заметить.
                             add.Content = "Ошибка";
+                            add.ToolTip = exc.Message;
                             add.IsEnabled = true;
                             Toast(exc.Message, true);
                         }
