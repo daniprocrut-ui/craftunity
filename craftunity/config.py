@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import os
@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "Craftunity"
-LAUNCHER_VERSION = "1.6.7"
+LAUNCHER_VERSION = "1.6.8"
 
 GITHUB_REPO = "daniprocrut-ui/craftunity"
 DEFAULT_MANIFEST_URL = "https://daniprocrut-ui.github.io/craftunity/manifest.json"
@@ -61,9 +61,13 @@ def data_dir() -> Path:
 
 
 def game_dir() -> Path:
-    path = data_dir() / "game"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    """Папка игры выбранной сборки: instances/<название>/.minecraft."""
+    from . import instances
+
+    name = instances.active_name()
+    if not name:
+        name = instances.ensure_default()
+    return instances.game_dir(name)
 
 
 def cache_dir() -> Path:
@@ -107,6 +111,7 @@ def settings_defaults() -> dict:
         "curseforge_key": "",
         "holiday_theme": True,
         "chat_sound": True,
+        "active_instance": "",
     }
 
 
