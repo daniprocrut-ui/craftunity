@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import threading
@@ -123,11 +123,13 @@ def cover_image(project_type: str, project_id: str, icon_url: str = "", gallery=
     return ""
 
 
-def content_dir(kind: str = "mod") -> Path:
+def content_dir(kind: str = "mod", target: Path | None = None) -> Path:
+    """Папка контента: своей сборки, если передана, иначе активной."""
     folder = CONTENT_TYPES.get(kind)
     if not folder:
         raise LauncherError("Неизвестный тип контента.")
-    path = config.game_dir() / folder
+    base = Path(target) if target is not None else config.game_dir()
+    path = base / folder
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -206,11 +208,20 @@ def search(
     return {"total": data.get("total_hits", 0), "hits": hits}
 
 
-def project_versions(project_id: str, game_version: str, loader: str, kind: str = "mod") -> list[dict]:
+def project_versions(
+    project_id: str,
+    game_version: str,
+    loader: str,
+    kind: str = "mod",
+    include_all: bool = False,
+) -> list[dict]:
     import urllib.parse
 
     base = f"{config.MODRINTH_API}/project/{project_id}/version"
     params: dict[str, str] = {}
+    if include_all:
+        # Для списка версий нужны все сборки: пользователь может поставить другую.
+        return http_json(base, timeout=25) or []
     if game_version:
         params["game_versions"] = json.dumps([game_version])
     if kind == "mod" and loader:
@@ -226,11 +237,30 @@ def project_versions(project_id: str, game_version: str, loader: str, kind: str 
     return []
 
 
-def _pick_file(version: dict) -> dict | None:
-    for file in version.get("files", []):
+def _file_fits(file: dict, game_version: str, loader: str, kind: str) -> bool:
+    """Файл подходит под игру и загрузчик: иначе Fabric упадёт при запуске."""
+    games = [str(g) for g in (file.get("game_versions") or [])]
+    if game_version and games and game_version not in games:
+        return False
+    loaders = [str(x).lower() for x in (file.get("loaders") or [])]
+    if kind == "mod" and loader and loaders and loader.lower() not in loaders:
+        return False
+    return True
+
+
+def _pick_file(version: dict, game_version: str = "", loader: str = "fabric", kind: str = "mod") -> dict | None:
+    files = version.get("files") or []
+    if game_version:
+        fitting = [f for f in files if _file_fits(f, game_version, loader, kind)]
+        if fitting:
+            for file in fitting:
+                if file.get("primary"):
+                    return file
+            return fitting[0]
+        return None
+    for file in files:
         if file.get("primary"):
             return file
-    files = version.get("files") or []
     return files[0] if files else None
 
 
@@ -315,26 +345,58 @@ def install_project(
     loader: str,
     with_dependencies: bool = True,
     kind: str = "mod",
+    version_id: str = "",
+    target_game: Path | None = None,
 ) -> dict:
     if kind not in CONTENT_TYPES:
         kind = "mod"
     existing = _installed_slugs().get(project_id)
-    versions = project_versions(project_id, game_version, loader, kind)
-    if not versions:
-        raise LauncherError(
-            f"У этого проекта нет сборки под Minecraft {game_version}."
-            if kind != "mod"
-            else "У этого мода нет сборки под выбранную версию и загрузчик."
-        )
-    version = versions[0]
-    file = _pick_file(version)
+    versions = project_versions(project_id, game_version, loader, kind, include_all=bool(version_id))
+    if version_id:
+        selected = [item for item in versions if item.get("id") == version_id]
+        if not selected:
+            raise LauncherError("Выбранная версия не найдена у этого проекта.")
+        # Выбранная версия может быть под другую версию игры — ставим как есть.
+        version = selected[0]
+        game_version = (version.get("game_versions") or [game_version])[0] or game_version
+        versions = [version]
+    else:
+        if not versions:
+            raise LauncherError(
+                f"У этого проекта нет сборки под Minecraft {game_version}."
+                if kind != "mod"
+                else "У этого мода нет сборки под выбранную версию и загрузчик."
+            )
+        if existing and existing.get("version_id"):
+            # Раньше версию выбирали вручную — обновления не должны её сносить.
+            pinned = [item for item in versions if item.get("id") == existing.get("version_id")]
+            if pinned:
+                version = pinned[0]
+                versions = [version]
+            else:
+                version = versions[0]
+        else:
+            version = versions[0]
+        # В списке версий бывают сборки под другую игру — берём первую с подходящим файлом.
+        if _pick_file(version, game_version, loader, kind) is None:
+            for candidate in versions:
+                if _pick_file(candidate, game_version, loader, kind) is not None:
+                    version = candidate
+                    break
+    file = _pick_file(version, game_version, loader, kind)
     if not file:
-        raise LauncherError("У версии проекта нет файла для скачивания.")
+        raise LauncherError(
+            f"У этого мода нет файла под Minecraft {game_version} — "
+            "все версии собраны под другую игру."
+        )
 
+    expected_path = content_dir(kind, target_game) / file["filename"]
     if (
         existing
         and existing.get("filename") == file["filename"]
         and Path(existing.get("path") or "").exists()
+        # Файл должен лежать именно в этой сборке: иначе ставим заново.
+        and Path(existing.get("path") or "").resolve() == expected_path.resolve()
     ):
         if (
             existing.get("game_version") != game_version
@@ -347,12 +409,13 @@ def install_project(
                     "loader": loader,
                     "kind": kind,
                     "version": version.get("version_number"),
+                    "version_id": version.get("id"),
                 }
             )
             _upsert(existing)
         return existing
 
-    target = content_dir(kind) / file["filename"]
+    target = expected_path
     download(file["url"], target, file.get("hashes", {}).get("sha1"), file.get("size"))
     if existing:
         old_path = Path(existing.get("path") or "")
@@ -368,6 +431,7 @@ def install_project(
         "title": project.get("title") or project_id,
         "description": project.get("description") or "",
         "version": version.get("version_number"),
+        "version_id": version.get("id"),
         "filename": file["filename"],
         "path": str(target),
         "sha1": file.get("hashes", {}).get("sha1"),
@@ -441,6 +505,154 @@ def sync_for_version(game_version: str, loader: str) -> dict:
     return {"updated": updated, "removed": removed, "failed": failed}
 
 
+def version_choices(project_id: str, game_version: str, loader: str, kind: str = "mod") -> dict:
+    """Все версии проекта для окна выбора: что подходит игре, помечаем отдельно."""
+    if str(project_id).startswith("cf:"):
+        from . import curseforge
+
+        files = curseforge.project_files(project_id, game_version, loader) or []
+        current = _installed_slugs().get(project_id) or {}
+        return {
+            "project_id": project_id,
+            "current": current.get("version") or "",
+            "pinned": bool(current.get("version_id")),
+            "versions": [
+                {
+                    "id": file.get("file_id") or file.get("filename"),
+                    "version": file.get("version") or file.get("display_name") or file.get("filename"),
+                    "date": file.get("date_published") or "",
+                    "type": "release",
+                    "fits": True,
+                    "loaders": [loader],
+                    "game_versions": [game_version],
+                }
+                for file in files[:40]
+            ],
+        }
+    versions = project_versions(project_id, game_version, loader, kind, include_all=True)
+    current = _installed_slugs().get(project_id) or {}
+    choices = []
+    for version in versions[:60]:
+        games = version.get("game_versions") or []
+        loaders = [str(x).lower() for x in version.get("loaders") or []]
+        fits = game_version in games and (kind != "mod" or not loader or loader.lower() in loaders)
+        choices.append(
+            {
+                "id": version.get("id"),
+                "version": version.get("version_number") or version.get("name") or "",
+                "date": version.get("date_published") or "",
+                "type": version.get("version_type") or "release",
+                "fits": fits,
+                "loaders": loaders,
+                "game_versions": games[:8],
+            }
+        )
+    return {
+        "project_id": project_id,
+        "current": current.get("version") or "",
+        "pinned": bool(current.get("version_id")),
+        "game_version": game_version,
+        "loader": loader,
+        "versions": choices,
+    }
+
+
+def switch_version(project_id: str, version_id: str, game_version: str, loader: str, kind: str = "mod") -> dict:
+    """Ставит выбранную версию и запоминает выбор, чтобы обновления её не перетирали."""
+    if str(project_id).startswith("cf:"):
+        from . import curseforge
+
+        for file in curseforge.project_files(project_id, game_version, loader) or []:
+            if str(file.get("file_id")) == str(version_id):
+                item = install_curseforge(project_id, game_version, loader, file=file)
+                break
+        else:
+            raise LauncherError("Выбранная версия не найдена у этого проекта.")
+    else:
+        item = install_project(
+            project_id,
+            game_version,
+            loader,
+            with_dependencies=True,
+            kind=kind,
+            version_id=version_id,
+        )
+    return item
+
+
+def manifest_ids() -> set[str]:
+    """project_id модов, которые ставит модпак: их удалять из сборки нельзя."""
+    try:
+        url = config.load_settings().get("manifest_url") or config.DEFAULT_MANIFEST_URL
+        data = http_json(url, timeout=6)
+    except Exception:
+        path = config.data_dir() / "manifest.json"
+        if not path.exists():
+            return set()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+    ids: set[str] = set()
+    for entry in (data.get("mods") or []):
+        if isinstance(entry, dict) and entry.get("project_id"):
+            ids.add(str(entry["project_id"]))
+        elif isinstance(entry, str) and entry:
+            ids.add(entry)
+    return ids
+
+
+def is_pack_mod(item: dict, pack_ids: set[str] | None = None) -> bool:
+    project_id = str(item.get("project_id") or "")
+    if not project_id or project_id.startswith("file:"):
+        return False
+    if pack_ids is None:
+        pack_ids = manifest_ids()
+    return project_id in pack_ids
+
+
+def check_updates(game_version: str, loader: str) -> dict:
+    """Ищет установленные моды, у которых на Modrinth есть файл новее текущего."""
+    updates: list[dict] = []
+    checked = 0
+    for item in installed():
+        project_id = item.get("project_id") or ""
+        kind = item.get("kind") or "mod"
+        path = Path(item.get("path") or "")
+        if not project_id or project_id.startswith("file:") or kind != "mod" or not path.exists():
+            continue
+        if (item.get("game_version") or "") != game_version or (item.get("loader") or "") != loader:
+            continue
+        checked += 1
+        try:
+            versions = project_versions(project_id, game_version, loader, kind)
+        except LauncherError:
+            continue
+        if not versions:
+            continue
+        newest = versions[0]
+        newest_file = _pick_file(newest) or {}
+        current_sha = (item.get("sha1") or "").lower()
+        newest_sha = ((newest_file.get("hashes") or {}).get("sha1") or "").lower()
+        if current_sha and newest_sha:
+            same = current_sha == newest_sha
+        else:
+            same = newest_file.get("filename") == item.get("filename")
+        if same:
+            continue
+        releases = newest.get("version_type") == "release"
+        updates.append({
+            "project_id": project_id,
+            "title": item.get("title") or item.get("slug") or project_id,
+            "filename": item.get("filename") or "",
+            "version": newest.get("version_number") or "",
+            "release": releases,
+            "project_url": f"https://modrinth.com/mod/{project_id}",
+        })
+    updates.sort(key=lambda u: (not u["release"], u["title"].lower()))
+    return {"checked": checked, "updates": updates}
+
+
 def remove_project(project_id: str) -> dict:
     items = installed()
     keep = []
@@ -457,7 +669,12 @@ def remove_project(project_id: str) -> dict:
     return removed
 
 
-def install_curseforge(project_id: str, game_version: str, loader: str) -> dict:
+def install_curseforge(
+    project_id: str,
+    game_version: str,
+    loader: str,
+    target_game: Path | None = None,
+) -> dict:
     """Ставит мод с CurseForge: берём самый свежий файл под нужную версию игры."""
     from . import curseforge
 
@@ -469,8 +686,16 @@ def install_curseforge(project_id: str, game_version: str, loader: str) -> dict:
         )
     file = files[0]
     existing = _installed_slugs().get(key)
-    target = content_dir("mod") / file["filename"]
-    if existing and existing.get("filename") == file["filename"] and Path(existing.get("path") or "").exists():
+    target = content_dir("mod", target_game) / file["filename"]
+    old_path = Path(existing.get("path") or "") if existing else Path("")
+    same_file = (
+        existing
+        and existing.get("filename") == file["filename"]
+        and old_path.exists()
+        # Запись из другой сборки не считается установленной здесь.
+        and old_path.resolve() == target.resolve()
+    )
+    if same_file:
         return existing
     download(file["url"], target, file.get("hashes", {}).get("sha1") or None, file.get("size") or None)
     if existing:
@@ -494,20 +719,109 @@ def install_curseforge(project_id: str, game_version: str, loader: str) -> dict:
         "loader": loader,
         "icon_url": ((info.get("logo") or {}).get("thumbnailUrl") or ""),
     }
+    # Карточка и лаунчер читают поле icon: без копии логотип CurseForge не показывался.
+    item["icon"] = item["icon_url"]
     cache_icon(key, item["icon_url"])
     _upsert(item)
     return item
 
 
-def install(project_id: str, game_version: str, loader: str, kind: str = "mod") -> dict:
-    """Ставит контент из любого каталога: cf:<id> — CurseForge, иначе Modrinth."""
+_INSTALLING: set[str] = set()
+
+
+def install(
+    project_id: str,
+    game_version: str,
+    loader: str,
+    kind: str = "mod",
+    target_game: Path | None = None,
+) -> dict:
+    """Ставит контент из любого каталога: cf:<id> — CurseForge, иначе Modrinth.
+
+    После установки добирает обязательные зависимости (общие для обоих каталогов),
+    чтобы профиль работал без ручного поиска библиотек.
+    """
+    from . import curseforge
+
     if str(project_id).startswith("cf:"):
-        return install_curseforge(project_id, game_version, loader)
-    return install_project(project_id, game_version, loader, kind=kind)
+        item = install_curseforge(project_id, game_version, loader, target_game=target_game)
+    else:
+        item = install_project(project_id, game_version, loader, kind=kind, target_game=target_game)
+    if kind == "mod":
+        _install_required(project_id, game_version, loader, item, target_game=target_game)
+    return item
+
+
+def _install_required(
+    project_id: str,
+    game_version: str,
+    loader: str,
+    item: dict,
+    depth: int = 0,
+    target_game: Path | None = None,
+) -> list[str]:
+    """Ставит обязательные зависимости мода, если их ещё нет в профиле."""
+    from . import curseforge
+
+    if depth > 4 or project_id in _INSTALLING:
+        return []
+    _INSTALLING.add(project_id)
+    installed_names: list[str] = []
+    try:
+        deps = []
+        if str(project_id).startswith("cf:"):
+            try:
+                data = curseforge.project(project_id)
+                deps = [
+                    f"cf:{d.get('modId')}"
+                    for d in (data.get("dependencies") or [])
+                    if d.get("relationType") == 3 and d.get("modId")
+                ]
+            except LauncherError:
+                deps = []
+        else:
+            try:
+                versions = project_versions(project_id, game_version, loader, "mod")
+            except LauncherError:
+                versions = []
+            picked = _pick_file(versions[0]) if versions else None
+            if versions:
+                for dep in versions[0].get("dependencies") or []:
+                    if dep.get("dependency_type") == "required" and dep.get("project_id"):
+                        deps.append(str(dep["project_id"]))
+            _ = picked
+
+        known = {str(e.get("project_id") or "") for e in installed()}
+        for dep_id in deps:
+            if dep_id in known or dep_id in _INSTALLING:
+                continue
+            try:
+                result = install(dep_id, game_version, loader, kind="mod", target_game=target_game)
+                installed_names.append(result.get("filename") or dep_id)
+            except LauncherError:
+                continue
+        if installed_names:
+            item["dependencies"] = sorted(set(list(item.get("dependencies") or []) + installed_names))
+            _upsert(item)
+    finally:
+        _INSTALLING.discard(project_id)
+    return installed_names
 
 
 _warm_lock = threading.Lock()
 _warming = False
+
+
+def _set_icon(project_id: str, url: str) -> None:
+    """Проставляет адрес иконки уже установленной записи, если его там не было."""
+    items = installed()
+    changed = False
+    for item in items:
+        if str(item.get("project_id") or "") == project_id and not str(item.get("icon") or "").strip():
+            item["icon"] = url
+            changed = True
+    if changed:
+        _save(items)
 
 
 def warm_icons(limit: int = 200) -> None:
@@ -528,6 +842,12 @@ def warm_icons(limit: int = 200) -> None:
                 project_id = str(item.get("project_id") or "")
                 if not project_id or project_id.startswith("file:"):
                     continue
+                if not str(item.get("icon") or "").strip() and project_id.startswith("cf:"):
+                    # У старых записей CurseForge логотип лежал только в icon_url.
+                    url = str(item.get("icon_url") or "").strip()
+                    if url:
+                        _set_icon(project_id, url)
+                        continue
                 if icon_local(project_id) is not None:
                     continue
                 cache_icon(project_id, item.get("icon") or "", item.get("icon_hd") or "")
@@ -595,14 +915,19 @@ def manifest_file_name(entry: dict) -> str:
     return safe if safe.lower().endswith(".jar") else safe + ".jar"
 
 
-def install_manifest_file(entry: dict, game_version: str, loader: str) -> dict:
+def install_manifest_file(
+    entry: dict,
+    game_version: str,
+    loader: str,
+    target_game: Path | None = None,
+) -> dict:
     """Ставит мод, который администратор добавил в модпак файлом."""
     url = str(entry.get("url") or "").strip()
     safe = manifest_file_name(entry)
     if not url.startswith(("http://", "https://")) or not safe:
         raise LauncherError("В записи модпака нет ссылки на файл мода.")
     project_id = f"file:{safe}"
-    target = content_dir("mod") / safe
+    target = content_dir("mod", target_game) / safe
     expected = str(entry.get("sha256") or "").strip().lower()
     existing = _installed_slugs().get(project_id)
     if target.exists() and existing and (not expected or sha256_file(target) == expected):
@@ -626,23 +951,32 @@ def install_manifest_file(entry: dict, game_version: str, loader: str) -> dict:
     return item
 
 
-def sync_manifest_mods(manifest: dict, game_version: str, loader: str) -> list[dict]:
+def sync_manifest_mods(
+    manifest: dict,
+    game_version: str,
+    loader: str,
+    target_game: Path | None = None,
+) -> list[dict]:
+    """Ставит моды модпака: одна неудача не мешает остальным и не роняет вызов."""
     results = []
     wanted = manifest.get("mods") or []
     for entry in wanted:
+        if not isinstance(entry, dict):
+            continue
         if str(entry.get("url") or "").strip() and manifest_file_name(entry):
             try:
-                results.append(install_manifest_file(entry, game_version, loader))
-            except LauncherError as exc:
+                results.append(install_manifest_file(entry, game_version, loader, target_game))
+            except Exception as exc:  # сеть, диск, битый архив — только этот мод
                 results.append({"project_id": f"file:{manifest_file_name(entry)}", "error": str(exc)})
             continue
         project_id = entry.get("project_id") or entry.get("slug")
         if not project_id:
             continue
         try:
-            results.append(install(project_id, game_version, loader))
-        except LauncherError as exc:
-            results.append({"project_id": project_id, "error": str(exc)})
+            # install() уже добирает обязательные зависимости внутри.
+            results.append(install(project_id, game_version, loader, target_game=target_game))
+        except Exception as exc:
+            results.append({"project_id": str(project_id), "error": str(exc)})
     return results
 
 
@@ -729,6 +1063,14 @@ def project_info(project_id: str) -> dict:
     }
 
 
+def _mtime(path: Path) -> int:
+    """Время файла без падения, если его уже нет (удалили или отключили)."""
+    try:
+        return int(path.stat().st_mtime)
+    except OSError:
+        return 0
+
+
 def installed_all() -> dict:
     """Установленный контент: отслеживаемые записи + файлы, положенные вручную."""
     tracked = installed()
@@ -761,10 +1103,23 @@ def installed_all() -> dict:
         if description and not item.get("description"):
             item["description"] = description
             changed = True
+    # Записи без файла (удалили вручную, не докачалось) насовсем убираем из состояния.
+    alive = [
+        item for item in tracked
+        if not item.get("path") or Path(item["path"]).exists()
+    ]
+    if len(alive) != len(tracked):
+        tracked = alive
+        changed = True
     if changed:
         _save(tracked)
     known = {str(Path(item.get("path", "")).resolve()) for item in tracked if item.get("path")}
-    items = [dict(item, kind=item.get("kind") or "mod") for item in tracked]
+    # Запись без файла (удалили вручную, не докачалось) не должна висеть в списке.
+    items = [
+        dict(item, kind=item.get("kind") or "mod")
+        for item in tracked
+        if not item.get("path") or Path(item["path"]).exists()
+    ]
     for kind, folder in CONTENT_TYPES.items():
         for path in content_dir(kind).iterdir():
             if path.suffix.lower() not in (".jar", ".zip", ".disabled"):
@@ -784,7 +1139,7 @@ def installed_all() -> dict:
                     "kind": kind,
                     "untracked": True,
                     "disabled": disabled,
-                    "installed_at": int(path.stat().st_mtime),
+                    "installed_at": _mtime(path),
                 }
             )
     items.sort(key=lambda item: item.get("installed_at", 0), reverse=True)
@@ -795,15 +1150,34 @@ def installed_all() -> dict:
 def remove_local_file(kind: str, filename: str) -> dict:
     if kind not in CONTENT_TYPES:
         raise LauncherError("Неизвестный тип контента.")
+    pack_ids = manifest_ids()
+    if pack_ids:
+        safe_name = Path(filename).name
+        for entry in installed():
+            if (entry.get("kind") or "mod") != kind:
+                continue
+            if Path(entry.get("path") or "").name != safe_name:
+                continue
+            if str(entry.get("project_id") or "") in pack_ids:
+                raise LauncherError(
+                    "Мод «%s» входит в модпак — удалить его из сборки нельзя."
+                    % (entry.get("title") or safe_name)
+                )
+
     safe = Path(filename).name
     target = content_dir(kind) / safe
-    if not target.exists():
-        raise LauncherError("Файл не найден.")
-    target.unlink()
+    existed = target.exists()
+    if existed:
+        target.unlink()
+    # Запись могла остаться без файла («призрак»): карточку всё равно убираем.
+    dropped = 0
     for item in list(installed()):
         if Path(item.get("path") or "").name == safe:
             _drop(item.get("project_id"))
-    return {"removed": safe}
+            dropped += 1
+    if not existed and not dropped:
+        raise LauncherError("Файл не найден.")
+    return {"removed": safe, "file": existed, "records": dropped}
 
 
 def install_local_upload(data: bytes, filename: str, kind: str) -> dict:

@@ -74,6 +74,9 @@ public partial class MainWindow : Window
     }
     private string _kind = "mod";
     private string _installedFilter = "all";
+
+    /// <summary>Строка поиска на вкладке «Установлено»: по названию и описанию.</summary>
+    private string _installedQuery = "";
     private int _offset;
     private long _total;
     private string _query = "";
@@ -112,6 +115,7 @@ public partial class MainWindow : Window
         InstalledList.ItemsSource = _installed;
         FileList.ItemsSource = _files;
         ChatList.ItemsSource = _chat;
+        PacksList.ItemsSource = _packs;
         ChatRooms.SelectedIndex = 0;
         ApplyChatChannel();
         BuildThemeTiles();
@@ -151,6 +155,7 @@ public partial class MainWindow : Window
         var url = await BackendLauncher.EnsureAsync(ResolveApiUrl());
         await ConnectAsync(url);
         await CheckLauncherUpdateAsync();
+        MaybeShowTutorial();
     }
 
     private async Task CheckLauncherUpdateAsync()
@@ -220,6 +225,41 @@ public partial class MainWindow : Window
         _pollCts?.Cancel();
         _api?.Dispose();
         BackendLauncher.Shutdown();
+    }
+
+    /// <summary>
+    /// Окно закрывается: успеваем отправить время выхода, пока процесс жив
+    /// (в OnClosed окна уже нет, а POST из закрытого окна может не успеть).
+    /// </summary>
+    protected override async void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel) return;
+        try
+        {
+            await SendLeaveAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        catch
+        {
+            // время выхода не критично
+        }
+    }
+
+    /// <summary>Сообщает воркеру, что лаунчер закрывается: время выхода пишется в запись клиента.</summary>
+    private async Task SendLeaveAsync()
+    {
+        var overview = _overview;
+        if (overview is null || string.IsNullOrEmpty(overview.InstanceId)) return;
+        var payload = new
+        {
+            instance_id = overview.InstanceId,
+            username = overview.Account?.Username ?? "",
+            left_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+        };
+        using var content = new StringContent(JsonSerializer.Serialize(payload),
+            System.Text.Encoding.UTF8, "application/json");
+        using var response = await ChatHttp.PostAsync(ChatBaseUrl + "/leave", content);
+        _ = response;
     }
 
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
@@ -350,6 +390,18 @@ public partial class MainWindow : Window
                         // объявления не критичны для работы лаунчера
                     }
                 }
+                // Счётчик «в игре» держим живым, не дожидаясь открытия чата.
+                if (_chatTick % 10 == 0 && _overview is not null)
+                {
+                    try
+                    {
+                        await RefreshClientIconsAsync();
+                    }
+                    catch
+                    {
+                        // реестр клиентов не критичен для работы лаунчера
+                    }
+                }
             }
         }, token);
     }
@@ -367,7 +419,17 @@ public partial class MainWindow : Window
         var running = state.Bool("running");
         PlayButton.Content = running ? "Игра запущена" : "Играть";
         PlayButton.IsEnabled = !running && _overview?.Account is not null;
+        var canChat = _overview?.Account is not null;
+        if (ChatInput is not null)
+        {
+            ChatInput.IsEnabled = canChat;
+            ChatInput.ToolTip = canChat
+                ? null
+                : "Войдите в аккаунт, чтобы писать в чат";
+        }
+        if (ChatSendButton is not null) ChatSendButton.IsEnabled = canChat;
         StopButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        JoinButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         if (LogBox.Visibility == Visibility.Visible)
         {
             var log = string.Join("\n", state.Arr("log").Select(line =>
@@ -427,6 +489,16 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Состояние подписи сборки: чем подтверждена версия с сервера.</summary>
+    private static string SignatureLabel(Overview overview)
+    {
+        if (!string.IsNullOrWhiteSpace(overview.ManifestError)) return "не подтверждена";
+        if (string.IsNullOrWhiteSpace(overview.BuildVersion)) return "не загружена";
+        if (string.Equals(overview.ManifestSource, "cache", StringComparison.OrdinalIgnoreCase))
+            return "из кеша";
+        return "проверена";
+    }
+
     private void ApplyOverview(JsonElement root)
     {
         var overview = _overview!;
@@ -479,6 +551,8 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(overview.GameVersion)) Chip("Версия", overview.GameVersion);
         if (!string.IsNullOrWhiteSpace(overview.Loader)) Chip("Загрузчик", overview.Loader);
         if (!string.IsNullOrWhiteSpace(overview.BuildVersion)) Chip("Сборка", overview.BuildVersion);
+        var signature = SignatureLabel(overview);
+        if (signature.Length > 0) Chip("Подпись", signature);
         Chip("Модов", overview.InstalledMods.ToString());
 
         PlayHint.Text = overview.Account is null
@@ -725,8 +799,7 @@ public partial class MainWindow : Window
         var titles = new[]
         {
             ("Играть", "Craftunity — один клиент, один сервер"),
-            ("Контент", "Моды, ресурспаки и шейдеры из каталогов"),
-            ("Установлено", "Всё, что стоит в клиенте сейчас"),
+            ("Сборки", "Свои наборы модов"),
             ("Файлы", "Свои файлы в папке игры"),
             ("Скин", "Ваш скин и его модель"),
             ("Аккаунт", "Оффлайн-ник или ely.by"),
@@ -742,39 +815,34 @@ public partial class MainWindow : Window
         }
 
         PagePlay.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
-        PageMods.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
-        PageInstalled.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
-        PageFiles.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
-        PageSkin.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
-        PageAccount.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
-        PageChat.Visibility = index == 6 ? Visibility.Visible : Visibility.Collapsed;
+        PagePacks.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
+        PageFiles.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
+        PageSkin.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+        PageAccount.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+        PageChat.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
         // На вкладке чата прокручивается только лента сообщений, а не вся страница:
         // внешний скролл экранов иначе растягивает чат и уводит поле ввода за экран.
-        PageScroll.VerticalScrollBarVisibility = index == 6
+        PageScroll.VerticalScrollBarVisibility = index == 5
             ? ScrollBarVisibility.Disabled
             : ScrollBarVisibility.Auto;
-        PageAds.Visibility = index == 7 ? Visibility.Visible : Visibility.Collapsed;
-        PageNews.Visibility = index == 8 ? Visibility.Visible : Visibility.Collapsed;
-        PageSettings.Visibility = index == 9 ? Visibility.Visible : Visibility.Collapsed;
-        PageScroll.VerticalScrollBarVisibility = index is 6
-            ? ScrollBarVisibility.Disabled
-            : ScrollBarVisibility.Auto;
-        SetCompactNav(index == 6);
+        PageAds.Visibility = index == 6 ? Visibility.Visible : Visibility.Collapsed;
+        PageNews.Visibility = index == 7 ? Visibility.Visible : Visibility.Collapsed;
+        PageSettings.Visibility = index == 8 ? Visibility.Visible : Visibility.Collapsed;
+        SetCompactNav(index == 5);
 
         if (animate)
         {
             var active = index switch
             {
                 0 => (UIElement)PagePlay,
-                1 => PageMods,
-                2 => PageInstalled,
-                3 => PageFiles,
-                4 => PageSkin,
-                5 => PageAccount,
-                6 => PageChat,
-                7 => PageAds,
-                8 => PageNews,
-                9 => PageSettings,
+                1 => PagePacks,
+                2 => PageFiles,
+                3 => PageSkin,
+                4 => PageAccount,
+                5 => PageChat,
+                6 => PageAds,
+                7 => PageNews,
+                8 => PageSettings,
                 _ => PagePlay,
             };
             AnimatePageIn(active);
@@ -783,27 +851,44 @@ public partial class MainWindow : Window
         switch (index)
         {
             case 1:
-                _ = SearchAsync(false);
+                _ = ShowPacks();
                 break;
             case 2:
-                _ = ReloadInstalledAsync();
-                break;
-            case 3:
                 _ = LoadFilesAsync();
                 break;
-            case 7:
-                _ = LoadAdsAsync();
-                break;
-            case 8:
-                _ = LoadNewsAsync();
-                break;
-            case 6:
+            case 5:
                 MarkChatSeen();
                 ClearChatUnread();
                 _ = RefreshClientIconsAsync(true);
                 _ = LoadChatAsync(true);
                 break;
+            case 6:
+                _ = LoadAdsAsync();
+                break;
+            case 7:
+                _ = LoadNewsAsync();
+                break;
         }
+    }
+
+    /// <summary>Значок из Segoe MDL2 Assets слева от подписи.</summary>
+    private StackPanel IconText(string glyph, string text)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(new TextBlock
+        {
+            Text = glyph,
+            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0),
+        });
+        row.Children.Add(new TextBlock
+        {
+            Text = text,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        return row;
     }
 
     private void Toast(string message, bool bad = false)
@@ -2342,7 +2427,7 @@ public partial class MainWindow : Window
 
         try
         {
-            using var response = await ChatHttp.GetAsync($"{ChatBaseUrl}/clients?light=1&token={ClientsToken}");
+            using var response = await ChatHttp.GetAsync($"{ChatBaseUrl}/clients?content=0&light=1&token={ClientsToken}");
             if (response.IsSuccessStatusCode)
             {
                 using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -2596,9 +2681,1017 @@ public partial class MainWindow : Window
         }
     }
 
+    // ------------------------------------------------------------------ сборки
+
+    private readonly ObservableCollection<PackCard> _packs = new();
+
+    private async Task ShowPacks()
+    {
+        if (PacksList is null) return;
+        try
+        {
+            if (_api is null) return;
+            var data = await _api.GetAsync("/api/instances/list");
+            ApplyPacks(data);
+        }
+        catch (Exception exc)
+        {
+            Toast("Сборки: " + exc.Message, true);
+        }
+    }
+
+    private void ApplyPacks(JsonElement data)
+    {
+        string active = "";
+        if (data.TryGetProperty("active", out var act)) active = act.GetString() ?? "";
+
+        var items = new List<PackCard>();
+        if (data.TryGetProperty("instances", out var list) && list.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var row in list.EnumerateArray())
+            {
+                items.Add(new PackCard
+                {
+                    Name = row.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
+                    Folder = row.TryGetProperty("folder", out var f) ? f.GetString() ?? "" : "",
+                    Path = row.TryGetProperty("path", out var pth) ? pth.GetString() ?? "" : "",
+                    Mods = row.TryGetProperty("mods", out var mc) && mc.TryGetInt32(out var mi) ? mi : 0,
+                    GameVersion = row.TryGetProperty("game_version", out var gv) ? gv.GetString() ?? "" : "",
+                    Loader = row.TryGetProperty("loader", out var ld) ? ld.GetString() ?? "" : "",
+                    Active = row.TryGetProperty("name", out var an)
+                             && string.Equals(an.GetString(), active, StringComparison.OrdinalIgnoreCase),
+                });
+            }
+        }
+
+        // Признак активности ставим и на уже висящие карточки: им не нужна перезагрузка списка.
+        foreach (var existing in _packs)
+        {
+            existing.Active = string.Equals(existing.Name, active, StringComparison.OrdinalIgnoreCase);
+        }
+
+        _packs.Clear();
+        foreach (var item in items) _packs.Add(item);
+
+        PacksCount.Text = items.Count == 0 ? "" : "сборок: " + items.Count;
+        PacksEmpty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Окно создания сборки: название и две кнопки.</summary>
+    private string? ShowPackNameDialog(string title = "Новая сборка", string? initial = null)
+    {
+        var window = new Window
+        {
+            Title = title,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize,
+            Background = (Brush)FindResource("PanelBrush"),
+        };
+
+        var root = new StackPanel { Margin = new Thickness(18) };
+
+        var caption = new TextBlock
+        {
+            Text = title == "Новая сборка" ? "Название сборки" : "Новое название",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 14,
+            Foreground = (Brush)FindResource("TextBrush"),
+            Margin = new Thickness(0, 0, 0, 8),
+        };
+        root.Children.Add(caption);
+
+        var box = new TextBox
+        {
+            Text = initial ?? "",
+            MinHeight = 38,
+            Padding = new Thickness(12, 8, 12, 8),
+            Margin = new Thickness(0, 0, 0, 6),
+        };
+        root.Children.Add(box);
+
+        var hint = new TextBlock
+        {
+            Text = "У сборки будет своя папка игры: моды и настройки не смешаются с другими.",
+            FontSize = 11.5,
+            Foreground = (Brush)FindResource("MutedBrush"),
+            Margin = new Thickness(0, 0, 0, 14),
+        };
+        root.Children.Add(hint);
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        var cancel = new Button { Content = "Отмена", Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(0, 0, 8, 0) };
+        var create = new Button
+        {
+            Content = initial is null ? "Создать" : "Сохранить",
+            Style = (Style)FindResource("PrimaryButton"),
+            Height = 36,
+            MinWidth = 100,
+            Padding = new Thickness(18, 8, 18, 8),
+        };
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(create);
+        root.Children.Add(buttons);
+
+        string? result = null;
+        void Submit()
+        {
+            var name = (box.Text ?? "").Trim();
+            if (name.Length == 0)
+            {
+                Toast("Введите название сборки", true);
+                box.Focus();
+                return;
+            }
+            if (initial is not null && string.Equals(name, initial.Trim(), StringComparison.Ordinal))
+            {
+                result = name;
+                window.Close();
+                return;
+            }
+            var twin = _packs.FirstOrDefault(p => string.Equals(p.Name.Trim(), name, StringComparison.OrdinalIgnoreCase));
+            if (twin is not null)
+            {
+                Toast($"Сборка «{twin.Name}» уже есть — назовите иначе.", true);
+                box.Focus();
+                box.SelectAll();
+                return;
+            }
+            result = name;
+            window.Close();
+        }
+
+        cancel.Click += (_, _) => window.Close();
+        create.Click += (_, _) => Submit();
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter) Submit();
+        };
+
+        window.Content = root;
+        window.Loaded += (_, _) =>
+        {
+            box.Focus();
+            box.SelectAll();
+        };
+        window.ShowDialog();
+        return result;
+    }
+
+    private async void OnPackAddClick(object sender, RoutedEventArgs e)
+    {
+        var name = ShowPackNameDialog();
+        if (name is null) return;
+        try
+        {
+            if (_api is null) return;
+            Toast("Создаю сборку и скачиваю модпак…");
+            // Сборка всегда создаётся без копий: состав задаёт только модпак сервера.
+            var data = await _api.PostAsync("/api/instances/create", new { name, copy_from = "" });
+            ApplyPacks(data);
+            var pack = data.TryGetProperty("pack", out var pk) ? pk : default;
+            var got = pack.ValueKind == JsonValueKind.Object ? (int)pack.Num("installed") : 0;
+            var bad = pack.ValueKind == JsonValueKind.Object ? (int)pack.Num("failed") : 0;
+            var parts = new List<string> { "Сборка создана: " + name };
+            if (got > 0) parts.Add($"модов из модпака: {got}");
+            if (bad > 0) parts.Add($"не удалось: {bad}");
+            Toast(string.Join(" · ", parts));
+            await RefreshAsync();
+        }
+        catch (Exception exc)
+        {
+            Toast(exc.Message, true);
+            await ShowPacks();
+        }
+    }
+
+    /// <summary>Окно сборки: установленные моды, обновить, из файла, поиск.</summary>
+    private void OpenPackWindow(PackCard card)
+    {
+        var window = new Window
+        {
+            Title = "Сборка: " + card.Name,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 900,
+            Height = 640,
+            MinWidth = 720,
+            MinHeight = 480,
+            Background = (Brush)FindResource("BgBrush"),
+            Foreground = (Brush)FindResource("TextBrush"),
+        };
+
+        var root = new Grid { Margin = new Thickness(20) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var head = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        head.Children.Add(new TextBlock
+        {
+            Text = card.Name,
+            FontSize = 20,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = (Brush)FindResource("TextBrush"),
+        });
+        var sub = new TextBlock
+        {
+            Text = card.Path,
+            FontSize = 11.5,
+            Margin = new Thickness(0, 4, 0, 0),
+            Foreground = (Brush)FindResource("MutedBrush"),
+        };
+        head.Children.Add(sub);
+        Grid.SetRow(head, 0);
+        root.Children.Add(head);
+
+        var bar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 0, 0, 12),
+        };
+        var refresh = new Button { Content = IconText("\uE72C", "Обновить"), Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(0, 0, 8, 0) };
+        var fromFile = new Button { Content = IconText("\uE8E5", "Установить из файла"), Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(0, 0, 8, 0) };
+        var plus = new Button
+        {
+            Content = "+",
+            Style = (Style)FindResource("PrimaryButton"),
+            Width = 40,
+            MinWidth = 40,
+            Height = 40,
+            Padding = new Thickness(0),
+            FontSize = 20,
+            FontWeight = FontWeights.Bold,
+            ToolTip = "Найти в Modrinth или CurseForge",
+        };
+        Func<Task>? reloadNow = null;
+        var kindTabs = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+        var kinds = new (string Key, string Title)[]
+        {
+            ("mod", "Моды"),
+            ("resourcepack", "Ресурспаки"),
+            ("shader", "Шейдеры"),
+        };
+        var kindButtons = new List<(string Key, Button Button)>();
+        string currentKind = "mod";
+        void PaintTab(Button button, bool on)
+        {
+            // Style задаёт 15 px и MinWidth 110 — для вкладок сбрасываем явно.
+            button.Style = on ? (Style)FindResource("PrimaryButton") : (Style)FindResource(typeof(Button));
+            button.FontSize = 12;
+            button.Height = 32;
+            button.MinWidth = 0;
+            button.Padding = new Thickness(14, 5, 14, 5);
+        }
+
+        foreach (var kind in kinds)
+        {
+            var tab = new Button
+            {
+                Content = kind.Title,
+                Padding = new Thickness(14, 6, 14, 6),
+                Margin = new Thickness(0, 0, 8, 0),
+                FontSize = 12,
+            };
+            var key = kind.Key;
+            tab.Click += async (_, _) =>
+            {
+                if (currentKind == key) return;
+                currentKind = key;
+                foreach (var pair in kindButtons) PaintTab(pair.Button, pair.Key == currentKind);
+                if (reloadNow is not null) await reloadNow();
+            };
+            kindButtons.Add((key, tab));
+            kindTabs.Children.Add(tab);
+        }
+        foreach (var pair in kindButtons) PaintTab(pair.Button, pair.Key == currentKind);
+
+        bar.Children.Add(refresh);
+        bar.Children.Add(fromFile);
+        bar.Children.Add(plus);
+        var topArea = new StackPanel();
+        topArea.Children.Add(bar);
+        topArea.Children.Add(kindTabs);
+        Grid.SetRow(topArea, 1);
+        root.Children.Add(topArea);
+
+        var status = new TextBlock
+        {
+            Text = "Загрузка списка…",
+            FontSize = 11.5,
+            Margin = new Thickness(0, 0, 0, 8),
+            Foreground = (Brush)FindResource("MutedBrush"),
+        };
+
+        var listPanel = new WrapPanel { Orientation = Orientation.Horizontal };
+        var scroller = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            CanContentScroll = false,
+            PanningMode = PanningMode.VerticalOnly,
+            Content = listPanel,
+            // Без ограничения по высоте ScrollViewer растягивается и не прокручивает.
+            VerticalAlignment = VerticalAlignment.Stretch,
+        };
+        var area = new DockPanel();
+        DockPanel.SetDock(status, Dock.Top);
+        area.Children.Add(status);
+        area.Children.Add(scroller);
+        Grid.SetRow(area, 2);
+        root.Children.Add(area);
+
+        async Task Reload()
+        {
+            try
+            {
+                if (_api is null) return;
+                status.Text = "Загрузка списка…";
+                var switched = await _api.PostAsync("/api/instances/select", new { name = card.Name });
+                var activeNow = switched.TryGetProperty("active", out var act)
+                    ? (act.GetString() ?? "")
+                    : "";
+                if (!string.Equals(activeNow, card.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Сборку удалили или переименовали: чужой список показывать нельзя.
+                    listPanel.Children.Clear();
+                    status.Text = "Сборка «" + card.Name + "» не найдена — обновите список сборок.";
+                    return;
+                }
+                var modsData = await _api.GetAsync("/api/mods/installed");
+                var items = new List<(string Title, string Label, string File, string Icon, string Version, string ProjectId, bool Locked)>();
+                _packMods.Clear();
+                if (modsData.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var row in arr.EnumerateArray())
+                    {
+                        var kind = row.TryGetProperty("kind", out var k) ? (k.GetString() ?? "mod") : "mod";
+                        if (kind != currentKind) continue;
+                        var title = row.TryGetProperty("title", out var ti) ? (ti.GetString() ?? "") : "";
+                        var file = row.TryGetProperty("filename", out var fn) ? (fn.GetString() ?? "") : "";
+                        var ver = row.TryGetProperty("version", out var v) ? (v.GetString() ?? "") : "";
+                        var icon = "";
+                        foreach (var key in new[] { "icon_hd", "icon" })
+                        {
+                            if (row.TryGetProperty(key, out var ic))
+                            {
+                                icon = ic.GetString() ?? "";
+                                if (icon.Length > 0) break;
+                            }
+                        }
+                        var projectId = "";
+                        if (row.TryGetProperty("project_id", out var pid)) projectId = pid.GetString() ?? "";
+                        var origin = "";
+                        if (row.TryGetProperty("origin", out var org)) origin = org.GetString() ?? "";
+                        var locked = origin == "manifest";
+                        var titleText = string.IsNullOrWhiteSpace(title) ? file : title;
+                        items.Add((
+                            titleText,
+                            string.IsNullOrWhiteSpace(ver) ? file : ver,
+                            file,
+                            icon,
+                            ver,
+                            projectId,
+                            locked));
+                        _packMods.Add(new PackModItem
+                        {
+                            Title = titleText,
+                            File = file,
+                            ProjectId = projectId,
+                            Locked = locked,
+                        });
+                    }
+                }
+
+                listPanel.Children.Clear();
+                var nounGen = currentKind == "mod" ? "модов" : currentKind == "shader" ? "шейдеров" : "ресурспаков";
+                status.Text = items.Count == 0
+                    ? $"Нет {nounGen}. Нажмите «+», чтобы найти, или «Установить из файла»."
+                    : char.ToUpper(nounGen[0]) + nounGen.Substring(1) + ": " + items.Count;
+                // Шапка берётся из карточки на момент открытия и врёт после перезагрузки.
+                sub.Text = card.Path + "   ·   " + (items.Count == 0
+                    ? "нет " + nounGen
+                    : items.Count + " " + nounGen);
+                foreach (var item in items)
+                {
+                    var tile = new Border
+                    {
+                        Width = 148,
+                        Margin = new Thickness(0, 0, 10, 10),
+                        Background = (Brush)FindResource("CardBrush"),
+                        BorderBrush = (Brush)FindResource("LineBrush"),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(12),
+                        Padding = new Thickness(10),
+                        ToolTip = item.File,
+                    };
+                    var stack = new StackPanel();
+
+                    var iconHost = new Border
+                    {
+                        Width = 56,
+                        Height = 56,
+                        CornerRadius = new CornerRadius(10),
+                        Background = (Brush)FindResource("BgBrush"),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        Margin = new Thickness(0, 2, 0, 8),
+                    };
+                    var iconImage = new Image { Stretch = Stretch.UniformToFill };
+                    RenderOptions.SetBitmapScalingMode(iconImage, BitmapScalingMode.Fant);
+                    iconImage.Clip = new RectangleGeometry(new Rect(0, 0, 56, 56), 10, 10);
+                    var placeholder = new TextBlock
+                    {
+                        Text = "▣",
+                        FontSize = 22,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Foreground = (Brush)FindResource("MutedBrush"),
+                    };
+                    var iconGrid = new Grid();
+                    iconGrid.Children.Add(placeholder);
+                    iconGrid.Children.Add(iconImage);
+                    iconHost.Child = iconGrid;
+                    stack.Children.Add(iconHost);
+
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = item.Title,
+                        FontSize = 12,
+                        TextAlignment = TextAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxHeight = 32,
+                        Foreground = (Brush)FindResource("TextBrush"),
+                    });
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = item.Label,
+                        FontSize = 10,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        TextAlignment = TextAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        Foreground = (Brush)FindResource("MutedBrush"),
+                    });
+
+                    var kill = new Button
+                    {
+                        Content = item.Locked ? IconText("\uE72E", "Из модпака") : IconText("\uE74D", "Удалить"),
+                        Padding = new Thickness(8, 3, 8, 3),
+                        FontSize = 10.5,
+                        Height = 24,
+                        Margin = new Thickness(0, 8, 0, 0),
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        IsEnabled = !item.Locked,
+                        ToolTip = item.Locked
+                            ? "Мод входит в модпак и ставится лаунчером — удалить его можно только из манифеста"
+                            : "Удалить мод из этой сборки",
+                    };
+                    stack.Children.Add(kill);
+                    tile.Child = stack;
+                    listPanel.Children.Add(tile);
+
+                    var fileName = item.File;
+                    var iconUrl = item.Icon;
+                    if (!string.IsNullOrWhiteSpace(iconUrl))
+                    {
+                        _ = LoadImageAsync(iconUrl).ContinueWith(task =>
+                        {
+                            var image = task.Result;
+                            if (image is null) return;
+                            Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                iconImage.Source = image;
+                                placeholder.Visibility = Visibility.Collapsed;
+                            }));
+                        });
+                    }
+
+                    kill.Click += async (_, _) =>
+                    {
+                        try
+                        {
+                            if (_api is null || item.Locked) return;
+                            await _api.PostAsync("/api/content/remove-file", new { kind = currentKind, filename = fileName });
+                            await Reload();
+                        }
+                        catch (Exception exc)
+                        {
+                            Toast(exc.Message, true);
+                        }
+                    };
+                }
+            }
+            catch (Exception exc)
+            {
+                status.Text = "Ошибка: " + exc.Message;
+            }
+        }
+
+        reloadNow = Reload;
+
+        refresh.Click += async (_, _) =>
+        {
+            await Reload();
+            Toast("Список обновлён: " + card.Name);
+        };
+
+        fromFile.Click += async (_, _) =>
+        {
+            var dialog = new OpenFileDialog
+            {
+                Filter = currentKind == "mod" ? "Моды (*.jar)|*.jar" : "Архивы (*.zip)|*.zip",
+                Multiselect = true,
+            };
+            if (dialog.ShowDialog() != true) return;
+            try
+            {
+                if (_api is null) return;
+                await _api.PostAsync("/api/instances/select", new { name = card.Name });
+                foreach (var path in dialog.FileNames)
+                {
+                    var bytes = File.ReadAllBytes(path);
+                    await _api.PostRawAsync(
+                        $"/api/content/upload?kind={currentKind}&name={Uri.EscapeDataString(Path.GetFileName(path))}",
+                        bytes);
+                }
+                await Reload();
+                Toast("Файлы добавлены в сборку: " + card.Name);
+            }
+            catch (Exception exc)
+            {
+                Toast(exc.Message, true);
+            }
+        };
+
+        plus.Click += (_, _) => OpenPackSearch(card, Reload, currentKind);
+
+        window.Content = root;
+        window.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) window.Close();
+        };
+        window.Loaded += async (_, _) => await Reload();
+        window.ShowDialog();
+        _ = ShowPacks();
+    }
+
+    /// <summary>Окно поиска модов: Modrinth и CurseForge, установка в сборку.</summary>
+    private void OpenPackSearch(PackCard card, Func<Task> afterInstall, string startKind = "mod")
+    {
+        // Установленные в сборке моды: их карточки показываются с недоступной кнопкой.
+        var installedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in _packMods)
+        {
+            if (!string.IsNullOrWhiteSpace(item.ProjectId)) installedIds.Add(item.ProjectId);
+            if (!string.IsNullOrWhiteSpace(item.File)) installedIds.Add("file:" + item.File);
+        }
+
+        string currentKind = startKind == "resourcepack" || startKind == "shader" ? startKind : "mod";
+        var kindNames = new Dictionary<string, (string One, string Title)>
+        {
+            ["mod"] = ("мод", "Моды"),
+            ["resourcepack"] = ("ресурспак", "Ресурспаки"),
+            ["shader"] = ("шейдер", "Шейдеры"),
+        };
+        var searchKinds = new[] { "mod", "resourcepack", "shader" };
+        Func<bool, Task>? runSearch = null;
+
+        var window = new Window
+        {
+            Title = "Поиск — сборка «" + card.Name + "»",
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 860,
+            Height = 640,
+            MinWidth = 700,
+            MinHeight = 480,
+            Background = (Brush)FindResource("BgBrush"),
+            Foreground = (Brush)FindResource("TextBrush"),
+        };
+
+        var root = new Grid { Margin = new Thickness(18) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 12), LastChildFill = false };
+        var caption = new TextBlock
+        {
+            Text = "Поиск контента — сборка «" + card.Name + "»",
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)FindResource("TextBrush"),
+        };
+        DockPanel.SetDock(caption, Dock.Left);
+        head.Children.Add(caption);
+
+        Grid.SetRow(head, 0);
+        root.Children.Add(head);
+
+        var kindTabs = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+        var kindButtons = new List<(string Key, Button Button)>();
+        void PaintTabs()
+        {
+            foreach (var pair in kindButtons)
+            {
+                var on = pair.Key == currentKind;
+                // Стиль активной вкладки задаёт крупный шрифт — перебиваем размером.
+                pair.Button.Style = on ? (Style)FindResource("PrimaryButton") : (Style)FindResource(typeof(Button));
+                pair.Button.FontSize = 12;
+                pair.Button.Height = 32;
+                pair.Button.MinWidth = 0;
+                pair.Button.Padding = new Thickness(14, 5, 14, 5);
+            }
+        }
+
+        foreach (var kindKey in searchKinds)
+        {
+            var tab = new Button
+            {
+                Content = kindNames[kindKey].Title,
+                Padding = new Thickness(14, 6, 14, 6),
+                Margin = new Thickness(0, 0, 8, 0),
+                FontSize = 12,
+            };
+            var key = kindKey;
+            tab.Click += async (_, _) =>
+            {
+                if (currentKind == key) return;
+                currentKind = key;
+                PaintTabs();
+                if (runSearch is not null) await runSearch(false);
+            };
+            kindButtons.Add((key, tab));
+            kindTabs.Children.Add(tab);
+        }
+        PaintTabs();
+
+        Grid.SetRow(kindTabs, 1);
+        root.Children.Add(kindTabs);
+
+        var bar = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var search = new Button { Content = IconText("\uE721", "Найти"), Padding = new Thickness(16, 7, 16, 7), Margin = new Thickness(8, 0, 0, 0) };
+        var box = new TextBox
+        {
+            MinHeight = 36,
+            Padding = new Thickness(12, 7, 12, 7),
+        };
+        DockPanel.SetDock(search, Dock.Right);
+        bar.Children.Add(search);
+        bar.Children.Add(box);
+        Grid.SetRow(bar, 2);
+        root.Children.Add(bar);
+
+        var status = new TextBlock
+        {
+            Text = "Введите запрос",
+            FontSize = 11.5,
+            Margin = new Thickness(0, 0, 0, 8),
+            Foreground = (Brush)FindResource("MutedBrush"),
+        };
+        Grid.SetRow(status, 3);
+        root.Children.Add(status);
+
+        var panel = new WrapPanel { Orientation = Orientation.Horizontal };
+        var scroller = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            CanContentScroll = false,
+            PanningMode = PanningMode.VerticalOnly,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Content = panel,
+        };
+        Grid.SetRow(scroller, 4);
+        root.Children.Add(scroller);
+
+        var more = new Button
+        {
+            Content = "Показать ещё",
+            Padding = new Thickness(16, 7, 16, 7),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 10, 0, 0),
+            Visibility = Visibility.Collapsed,
+        };
+        Grid.SetRow(more, 5);
+        root.Children.Add(more);
+
+        string query = "";
+        int offset = 0;
+        long total = 0;
+
+        async Task Search(bool append)
+        {
+            if (_api is null) return;
+            if (!append)
+            {
+                query = box.Text.Trim();
+                offset = 0;
+                panel.Children.Clear();
+                more.Visibility = Visibility.Collapsed;
+            }
+            try
+            {
+                status.Text = "Поиск…";
+                var root2 = await _api.PostAsync("/api/mods/search", new
+                {
+                    query,
+                    // currentKind меняется вкладками «Моды / Ресурспаки / Шейдеры».
+                    kind = currentKind,
+                    limit = 20,
+                    offset,
+                    sort = string.IsNullOrWhiteSpace(query) ? "downloads" : "relevance",
+                });
+                var hits = Models.SearchHits(root2);
+                offset += hits.Count;
+                total = (long)root2.Num("total_hits", hits.Count);
+
+                foreach (var hit in hits)
+                {
+                    var tile = new Border
+                    {
+                        Width = 190,
+                        Margin = new Thickness(0, 0, 10, 10),
+                        Background = (Brush)FindResource("CardBrush"),
+                        BorderBrush = (Brush)FindResource("LineBrush"),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(12),
+                        Padding = new Thickness(12),
+                    };
+                    var stack = new StackPanel();
+
+                    var iconHost = new Border
+                    {
+                        Width = 64,
+                        Height = 64,
+                        CornerRadius = new CornerRadius(12),
+                        Background = (Brush)FindResource("BgBrush"),
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        Margin = new Thickness(0, 0, 0, 8),
+                    };
+                    var iconImage = new Image { Stretch = Stretch.UniformToFill };
+                    RenderOptions.SetBitmapScalingMode(iconImage, BitmapScalingMode.Fant);
+                    iconImage.Clip = new RectangleGeometry(new Rect(0, 0, 64, 64), 12, 12);
+                    var placeholder = new TextBlock
+                    {
+                        Text = "▣",
+                        FontSize = 24,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Foreground = (Brush)FindResource("MutedBrush"),
+                    };
+                    var iconGrid = new Grid();
+                    iconGrid.Children.Add(placeholder);
+                    iconGrid.Children.Add(iconImage);
+                    iconHost.Child = iconGrid;
+                    stack.Children.Add(iconHost);
+
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = hit.Title,
+                        FontSize = 13,
+                        FontWeight = FontWeights.SemiBold,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxHeight = 36,
+                        Foreground = (Brush)FindResource("TextBrush"),
+                    });
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = (hit.Source == "curseforge" ? "CurseForge" : "Modrinth")
+                               + " · " + FormatCount(hit.Downloads),
+                        FontSize = 10.5,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        Foreground = (Brush)FindResource("MutedBrush"),
+                    });
+                    if (!string.IsNullOrWhiteSpace(hit.Description))
+                    {
+                        stack.Children.Add(new TextBlock
+                        {
+                            Text = hit.Description,
+                            FontSize = 11,
+                            Margin = new Thickness(0, 5, 0, 0),
+                            MaxHeight = 32,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            Foreground = (Brush)FindResource("MutedBrush"),
+                        });
+                    }
+
+                    var already = installedIds.Contains(hit.ProjectId)
+                                  || installedIds.Contains("file:" + hit.Slug);
+                    var add = new Button
+                    {
+                        Content = already ? IconText("\uE73E", "Установлен") : IconText("\uE896", "Установить"),
+                        Padding = new Thickness(10, 4, 10, 4),
+                        FontSize = 11.5,
+                        Height = 28,
+                        Margin = new Thickness(0, 10, 0, 0),
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        IsEnabled = !already,
+                        ToolTip = already ? "Этот мод уже стоит в сборке" : null,
+                    };
+                    stack.Children.Add(add);
+                    tile.Child = stack;
+                    panel.Children.Add(tile);
+
+                    var iconUrl = hit.IconUrl;
+                    if (!string.IsNullOrWhiteSpace(iconUrl))
+                    {
+                        _ = LoadImageAsync(iconUrl).ContinueWith(task =>
+                        {
+                            var image = task.Result;
+                            if (image is null) return;
+                            Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                iconImage.Source = image;
+                                placeholder.Visibility = Visibility.Collapsed;
+                            }));
+                        });
+                    }
+
+                    var hitId = hit.ProjectId;
+                    add.Click += async (_, _) =>
+                    {
+                        try
+                        {
+                            if (_api is null) return;
+                            add.IsEnabled = false;
+                            add.Content = "Ставим…";
+                            await _api.PostAsync("/api/instances/select", new { name = card.Name });
+                            await _api.PostAsync("/api/mods/install", new { project_id = hitId, kind = currentKind });
+                            add.Content = "Установлен";
+                            installedIds.Add(hitId);
+                            await afterInstall();
+                        }
+                        catch (Exception exc)
+                        {
+                            add.Content = "Ошибка";
+                            add.IsEnabled = true;
+                            Toast(exc.Message, true);
+                        }
+                    };
+                }
+
+                status.Text = panel.Children.Count == 0
+                    ? "ничего не найдено — попробуйте другой запрос"
+                    : $"показано {panel.Children.Count} из {total}";
+                more.Visibility = panel.Children.Count < total ? Visibility.Visible : Visibility.Collapsed;
+            }
+            catch (Exception exc)
+            {
+                status.Text = "Ошибка поиска: " + exc.Message;
+            }
+        }
+
+        runSearch = Search;
+        search.Click += async (_, _) => await Search(false);
+        box.KeyDown += async (_, e) =>
+        {
+            if (e.Key == Key.Enter) await Search(false);
+        };
+        more.Click += async (_, _) => await Search(true);
+
+        window.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) window.Close();
+        };
+        window.Content = root;
+        window.Loaded += async (_, _) =>
+        {
+            box.Focus();
+            await Search(false);
+        };
+        window.ShowDialog();
+    }
+
+    /// <summary>Правый клик по сборке: использовать, переименовать, удалить.</summary>
+    private void OnPackRightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.DataContext is not PackCard card) return;
+        e.Handled = true;
+
+        var menu = new ContextMenu { Style = (Style)FindResource("DarkContextMenu") };
+
+        var use = new MenuItem { Header = IconText("\uE768", "Использовать"), IsEnabled = !card.Active };
+        use.Click += async (_, _) =>
+        {
+            try
+            {
+                if (_api is null) return;
+                var data = await _api.PostAsync("/api/instances/select", new { name = card.Name });
+                ApplyPacks(data);
+                Toast("Включена сборка: " + card.Name);
+                await RefreshAsync();
+            }
+            catch (Exception exc)
+            {
+                Toast(exc.Message, true);
+            }
+        };
+
+        var renameItem = new MenuItem { Header = IconText("\uE8AC", "Переименовать") };
+        renameItem.Click += async (_, _) =>
+        {
+            var name = ShowPackNameDialog("Переименовать сборку", card.Name);
+            if (name is null || string.Equals(name, card.Name, StringComparison.Ordinal)) return;
+            try
+            {
+                if (_api is null) return;
+                var data = await _api.PostAsync("/api/instances/rename", new { name = card.Name, new_name = name });
+                ApplyPacks(data);
+                Toast("Сборка переименована: " + name);
+                await RefreshAsync();
+            }
+            catch (Exception exc)
+            {
+                Toast(exc.Message, true);
+                await ShowPacks();
+            }
+        };
+
+        var deleteItem = new MenuItem { Header = IconText("\uE74D", "Удалить"), IsEnabled = _packs.Count > 1 };
+        deleteItem.Click += async (_, _) =>
+        {
+            var answer = MessageBox.Show(
+                this,
+                "Удалить сборку «" + card.Name + "»? Она уйдёт в корзину лаунчера вместе с модами и настройками.",
+                "Удаление сборки",
+                MessageBoxButton.OKCancel,
+                MessageBoxImage.Question,
+                MessageBoxResult.Cancel);
+            if (answer != MessageBoxResult.OK) return;
+            try
+            {
+                if (_api is null) return;
+                var data = await _api.PostAsync("/api/instances/delete", new { name = card.Name });
+                ApplyPacks(data);
+                Toast("Сборка удалена: " + card.Name);
+                await RefreshAsync();
+            }
+            catch (Exception exc)
+            {
+                Toast(exc.Message, true);
+                await ShowPacks();
+            }
+        };
+
+        menu.Items.Add(use);
+        menu.Items.Add(renameItem);
+        menu.Items.Add(deleteItem);
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        menu.IsOpen = true;
+    }
+
+    private void OnPackOpenClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.DataContext is not PackCard card) return;
+        OpenPackWindow(card);
+    }
+
+    private async void OnPackCardClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.DataContext is not PackCard card) return;
+        if (card.Active) return;
+        try
+        {
+            if (_api is null) return;
+            var data = await _api.PostAsync("/api/instances/select", new { name = card.Name });
+            ApplyPacks(data);
+            Toast("Включена сборка: " + card.Name);
+            await RefreshAsync();
+        }
+        catch (Exception exc)
+        {
+            Toast(exc.Message, true);
+        }
+    }
+
+    /// <summary>Моды текущей сборки: нужны окну поиска, чтобы не предлагать уже установленное.</summary>
+    private readonly ObservableCollection<PackModItem> _packMods = new();
+
     // ------------------------------------------------------------------ чат
 
-    private const string ChatBaseUrl = "https://craftunity-heartbeat.netlify.app";
+    private const string ChatBaseUrl = "https://craftunity-heartbeat.daniprocrut-ui.workers.dev";
+
+    /// <summary>Момент запуска процесса: вместо заглушки 1 уходит реальное время.</summary>
+    private static readonly long LauncherStartedUnix =
+        new DateTimeOffset(Process.GetCurrentProcess().StartTime).ToUnixTimeSeconds();
     private const string ClientsToken = "fc0cd5aa8afe801c8a2bd3dbe9ee3796";
 
     /// <summary>Адрес ленты с учётом выбранного чата.</summary>
@@ -2820,22 +3913,34 @@ public partial class MainWindow : Window
 
         // Собеседника из реестра может не быть (он офлайн): запоминаем его,
         // чтобы FillChatPeers добавил диалог в список личных.
-        if (!string.IsNullOrEmpty(name)) _chatHistoryPeers[id] = name;
+        if (!string.IsNullOrEmpty(name) && !IsGuestName(name)) _chatHistoryPeers[id] = name;
 
         // Список перестраиваем всегда: иначе новый собеседник не появляется
         // при первом открытии ЛС, если чат не был скрыт.
         FillChatPeers();
 
-        ChatPeers.SelectedItem = ChatPeers.Items
-            .OfType<ClientEntry>()
-            .FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+        _chatPeerSyncing = true;
+        try
+        {
+            ChatPeers.SelectedItem = ChatPeers.Items
+                .OfType<ClientEntry>()
+                .FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            _chatPeerSyncing = false;
+        }
 
         ApplyChatChannel();
         _ = LoadChatAsync(true);
     }
 
+    /// <summary>Идёт программная синхронизация списка собеседников.</summary>
+    private bool _chatPeerSyncing;
+
     private void OnChatPeerChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_chatPeerSyncing) return;
         if (ChatPeers.SelectedItem is not ClientEntry entry) return;
         _chatChannel = "dm";
         _chatPeerId = entry.Id;
@@ -2869,6 +3974,11 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Собеседники для списка личных: клиенты из реестра плюс авторы из истории чата.</summary>
+    /// <summary>«Гость» — подпись сообщений, отправленных до входа в аккаунт.</summary>
+    private static bool IsGuestName(string? name) =>
+        string.IsNullOrWhiteSpace(name)
+        || string.Equals(name.Trim(), "Гость", StringComparison.OrdinalIgnoreCase);
+
     private List<ClientEntry> PeerList()
     {
         var peers = new List<ClientEntry>(_clientPeers);
@@ -2881,13 +3991,23 @@ public partial class MainWindow : Window
             if (peerId.Length == 0 || peerName.Length == 0) return;
             if (string.Equals(peerId, _overview?.InstanceId ?? "", StringComparison.OrdinalIgnoreCase)) return;
             if (IsOwnAuthor(peerName)) return;
-            if (!known.Add(peerId)) return;
-            PresenceState presence;
-            lock (ClientIcons)
+            if (known.Add(peerId))
             {
-                presence = ClientPresence.TryGetValue(peerId, out var known2) ? known2 : PresenceState.Offline;
+                PresenceState presence;
+                lock (ClientIcons)
+                {
+                    presence = ClientPresence.TryGetValue(peerId, out var known2) ? known2 : PresenceState.Offline;
+                }
+                peers.Add(new ClientEntry(peerId, peerName) { Presence = presence });
+                return;
             }
-            peers.Add(new ClientEntry(peerId, peerName) { Presence = presence });
+
+            // Игрок уже в списке: «Гость» из старых сообщений заменяем настоящим ником,
+            // который пришёл из реестра или из свежих сообщений после входа.
+            if (IsGuestName(peerName)) return;
+            var index = peers.FindIndex(x => string.Equals(x.Id, peerId, StringComparison.OrdinalIgnoreCase));
+            if (index < 0 || !IsGuestName(peers[index].Name)) return;
+            peers[index] = new ClientEntry(peerId, peerName) { Presence = peers[index].Presence };
         }
 
         foreach (var message in _chat.ToList())
@@ -2996,8 +4116,6 @@ public partial class MainWindow : Window
             AnimatePageIn(SideBrand);
         }
         NavPlay.Content = compact ? "▶" : "▶  Играть";
-        NavContent.Content = compact ? "◀" : "◀  Контент";
-        NavInstalled.Content = compact ? "▣" : "▣  Установлено";
         NavFiles.Content = compact ? "▤" : "▤  Файлы";
         NavSkin.Content = compact ? "☻" : "☻  Скин";
         NavAccount.Content = compact ? "◉" : "◉  Аккаунт";
@@ -3029,7 +4147,7 @@ public partial class MainWindow : Window
             icon = string.IsNullOrEmpty(name) ? "" : "https://skinsystem.ely.by/skins/" + Uri.EscapeDataString(name),
             version = overview.GameVersion,
             loader = overview.Loader,
-            started = 1,
+            started = LauncherStartedUnix,
             in_game = _gameRunning,
             launched = _gameRunning,
         };
@@ -3047,7 +4165,7 @@ public partial class MainWindow : Window
         if (!force && (DateTime.UtcNow - _clientIconsAt).TotalSeconds < 30) return;
         try
         {
-            using var response = await ChatHttp.GetAsync($"{ChatBaseUrl}/clients?light=1&token={ClientsToken}");
+            using var response = await ChatHttp.GetAsync($"{ChatBaseUrl}/clients?content=0&light=1&token={ClientsToken}");
             if (!response.IsSuccessStatusCode) return;
             var text = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(text);
@@ -3130,6 +4248,12 @@ public partial class MainWindow : Window
         // Esc: сначала закрываем слои, потом уже что-то другое.
         if (e.Key == Key.Escape)
         {
+            if (TutorialLayer.Visibility == Visibility.Visible)
+            {
+                OnTutorialSkipClick(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
             if (PhotoViewer.Visibility == Visibility.Visible)
             {
                 OnPhotoViewerClose(this, new RoutedEventArgs());
@@ -3154,7 +4278,11 @@ public partial class MainWindow : Window
         if (e.Key == Key.F5)
         {
             e.Handled = true;
-            await RefreshCurrentPageAsync();
+            // Ctrl+F5 — полная перезагрузка: все страницы, а не только открытая.
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+                await RefreshAllPagesAsync();
+            else
+                await RefreshCurrentPageAsync();
             return;
         }
 
@@ -3188,11 +4316,40 @@ public partial class MainWindow : Window
             case 8:
                 await LoadNewsAsync();
                 break;
+            case 9:
+                ShowPacks();
+                break;
             default:
                 await RefreshAsync();
                 break;
         }
         Toast("Обновлено");
+    }
+
+    /// <summary>Обновляет данные всех экранов сразу: то, что Ctrl+F5 в браузере.</summary>
+    private async Task RefreshAllPagesAsync()
+    {
+        Toast("Обновляю всё…");
+        // Сначала общее состояние и манифест: от них зависят остальные экраны.
+        await RefreshAsync();
+        var tasks = new List<Task>
+        {
+            ReloadInstalledAsync(),
+            LoadFilesAsync(),
+            LoadChatAsync(true),
+            LoadAdsAsync(),
+            LoadNewsAsync(),
+        };
+        try
+        {
+            await Task.WhenAll(tasks);
+        }
+        catch
+        {
+            // отдельные экраны могли не обновиться — остальные всё равно показаны
+        }
+        if (Nav.SelectedIndex == 1) await SearchAsync(false);
+        Toast("Все страницы обновлены");
     }
 
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
@@ -3546,6 +4703,13 @@ public partial class MainWindow : Window
 
     private async Task SendChatAsync()
     {
+        // Без входа сообщения уходят от «Гостя» и потом не привязать к игроку.
+        if (_overview?.Account is null)
+        {
+            Toast("Войдите в аккаунт, чтобы писать в чат", true);
+            Nav.SelectedIndex = 5;
+            return;
+        }
         var body = ChatInput.Text.Trim();
         var imageBytes = _pendingChatImage;
         if (string.IsNullOrWhiteSpace(body) && imageBytes is null) return;
@@ -3562,7 +4726,7 @@ public partial class MainWindow : Window
             var payload = new
             {
                 instance_id = _overview?.InstanceId ?? "",
-                username = _overview?.Account?.Username ?? "Гость",
+                username = _overview?.Account?.Username ?? "",
                 text = body,
                 image = imageUrl,
                 channel = _chatChannel,
@@ -3585,7 +4749,7 @@ public partial class MainWindow : Window
             ChatInput.Text = "";
             ClearChatAttachment();
             ChatState.Text = "Отправлено";
-            await LoadChatAsync(false);
+            await LoadChatAsync(true);
         }
         catch (Exception exc)
         {
@@ -4172,10 +5336,15 @@ public partial class MainWindow : Window
         if (_overview is null) return;
         try
         {
+            var channel = _chatChannel;
+            var peer = _chatPeerId;
             using var response = await ChatHttp.GetAsync(ChatQuery(_chatLastId.ToString()));
             if (!response.IsSuccessStatusCode) return;
             var text = await response.Content.ReadAsStringAsync();
+            // Канал успели сменить: ответ относится к прежней переписке.
+            if (channel != _chatChannel || peer != _chatPeerId) return;
             using var doc = JsonDocument.Parse(text);
+
             var mine = _overview?.InstanceId ?? "";
             // Опрос идёт в фоновом потоке: к элементам окна обращаемся только через UI-поток.
             var chatOpen = false;
@@ -4187,7 +5356,7 @@ public partial class MainWindow : Window
             {
                 chatOpen = false;
             }
-            foreach (var item in doc.RootElement.Arr("messages"))
+            foreach (var item in doc.RootElement.Arr("messages").Where(x => MatchesCurrentChannel(x, channel, peer)))
             {
                 var id = (long)item.Num("id");
                 if (id <= _chatLastId) continue;
@@ -4227,8 +5396,32 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Номер последнего запроса чата: ответы устаревших запросов отбрасываются.</summary>
+    private int _chatLoadSeq;
+
+    /// <summary>Канал и собеседник, для которых сейчас рисуется переписка.</summary>
+    private (string Channel, string Peer) _chatSource = ("", "");
+
+    /// <summary>
+    /// Отбрасывает чужие каналы: ответ мог прийти уже после переключения,
+    /// и без этой проверки в ЛС попадают сообщения общего чата.
+    /// </summary>
+    private bool MatchesCurrentChannel(JsonElement item, string channel, string peerId)
+    {
+        var itemChannel = item.Str("channel", "general").ToLowerInvariant();
+        if (itemChannel != channel) return false;
+        if (channel != "dm") return true;
+        var self = _overview?.InstanceId ?? "";
+        var sender = item.Str("instance_id");
+        var recipient = item.Str("peer");
+        return (sender == self && recipient == peerId) || sender == peerId;
+    }
+
     private async Task LoadChatAsync(bool reset)
     {
+        var channel = _chatChannel;
+        var peer = _chatPeerId;
+        var seq = ++_chatLoadSeq;
         try
         {
             var since = reset ? 0 : _chatLastId;
@@ -4239,14 +5432,20 @@ public partial class MainWindow : Window
                 return;
             }
             var text = await response.Content.ReadAsStringAsync();
+            // Пока шёл запрос, пользователь мог переключить канал — такой ответ уже не нужен.
+            if (seq != _chatLoadSeq || channel != _chatChannel || peer != _chatPeerId) return;
+            _chatSource = (channel, peer);
             using var doc = JsonDocument.Parse(text);
             var root = doc.RootElement;
+            var messages = root.Arr("messages")
+                .Where(item => MatchesCurrentChannel(item, channel, peer))
+                .ToList();
             if (reset)
             {
                 _chat.Clear();
                 _chatLastId = 0;
             }
-            foreach (var item in root.Arr("messages"))
+            foreach (var item in messages)
             {
                 var id = (long)item.Num("id");
                 if (id <= _chatLastId && !reset) continue;
@@ -4268,6 +5467,21 @@ public partial class MainWindow : Window
                 };
                 newMessage.Reactions = ParseReactionList(item);
                 newMessage.ReplyToText = FormatReplyTo(item);
+                // Игрок мог войти в аккаунт уже после переписки: подпись «Гость» заменяем ником.
+                if (!IsGuestName(newMessage.Author) && !string.IsNullOrEmpty(senderId))
+                {
+                    _chatHistoryPeers.TryGetValue(senderId, out var knownName);
+                    if (IsGuestName(knownName))
+                    {
+                        _chatHistoryPeers[senderId] = newMessage.Author;
+                        if (string.Equals(_chatPeerId, senderId, StringComparison.OrdinalIgnoreCase)
+                            && IsGuestName(_chatPeerName))
+                        {
+                            _chatPeerName = newMessage.Author;
+                            ApplyChatChannel();
+                        }
+                    }
+                }
                 _chat.Add(newMessage);
                 LoadMessageImage(newMessage);
                 RenderReactionsIntoList(newMessage);
@@ -4317,6 +5531,73 @@ public partial class MainWindow : Window
             Toast(exc.Message, true);
             PlayButton.IsEnabled = true;
         }
+    }
+
+    /// <summary>
+    /// Сервер запускается не сразу: если он ещё не отвечает, лаунчер сначала
+    /// стартует игру, а затем открывает подключение, когда порт откроется.
+    /// </summary>
+    private async void OnJoinServerClick(object sender, RoutedEventArgs e)
+    {
+        if (_api is null || _overview is null) return;
+        var host = _overview.ServerHost;
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            Toast("Адрес сервера неизвестен", true);
+            return;
+        }
+        JoinButton.IsEnabled = false;
+        try
+        {
+            if (_overview.Account is null)
+            {
+                Nav.SelectedIndex = 5;
+                Toast("Сначала войдите в аккаунт", true);
+                return;
+            }
+            await _api.PostAsync("/api/launch", new { });
+            var port = _overview.ServerPort <= 0 ? 25565 : _overview.ServerPort;
+            Toast($"Жду сервер {host}:{port}…");
+            var ready = await WaitForServerAsync(host, port, TimeSpan.FromSeconds(90));
+            if (ready)
+            {
+                Toast("Сервер отвечает — подключение откроется в игре");
+            }
+            else
+            {
+                Toast("Сервер не ответил за 90 секунд, попробуйте «Зайти на сервер» ещё раз", true);
+            }
+        }
+        catch (Exception exc)
+        {
+            Toast(exc.Message, true);
+        }
+        finally
+        {
+            JoinButton.IsEnabled = true;
+        }
+    }
+
+    /// <summary>Проверяет, открыт ли порт сервера: Minecraft сам не ждёт запуска.</summary>
+    private static async Task<bool> WaitForServerAsync(string host, int port, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                using var client = new System.Net.Sockets.TcpClient();
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                await client.ConnectAsync(host, port, cts.Token);
+                if (client.Connected) return true;
+            }
+            catch
+            {
+                // сервер ещё стартует
+            }
+            await Task.Delay(3000);
+        }
+        return false;
     }
 
     private async void OnStopClick(object sender, RoutedEventArgs e)
@@ -4542,6 +5823,7 @@ public partial class MainWindow : Window
                     _ => string.Equals(item.Kind, _installedFilter, StringComparison.OrdinalIgnoreCase),
                 };
                 if (!match) continue;
+                if (!MatchesInstalledQuery(item)) continue;
                 var locked = inPack;
                 _installed.Add(new InstalledCard
                 {
@@ -4553,6 +5835,10 @@ public partial class MainWindow : Window
                     ToggleLabel = item.Disabled ? "Включить" : "Выключить",
                     CanToggle = !locked,
                     CanRemove = !locked && item.Removable,
+                    CanPickVersion = item.CanPickVersion,
+                    VersionLabel = string.IsNullOrWhiteSpace(item.Version)
+                        ? "Версия"
+                        : "Версия: " + item.Version,
                     ProblemText = problemByProject.TryGetValue(item.ProjectId, out var why) ? why : "",
                     Data = item,
                 });
@@ -4560,8 +5846,14 @@ public partial class MainWindow : Window
             var problemNote = problems.Count == 0
                 ? ""
                 : $" · проблем: {problems.Count}";
+            var queryNote = string.IsNullOrWhiteSpace(_installedQuery)
+                ? ""
+                : $" · по запросу «{_installedQuery.Trim()}»: {_installed.Count}";
             InstalledHint.Text = $"Всего: {items.Count}"
-                                 + (_installedFilter == "all" ? "" : $" · показано: {_installed.Count}")
+                                 + (_installedFilter == "all" && queryNote.Length == 0
+                                     ? ""
+                                     : $" · показано: {_installed.Count}")
+                                 + queryNote
                                  + problemNote;
             InstalledHint.ToolTip = problems.Count == 0
                 ? null
@@ -4671,6 +5963,23 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool MatchesInstalledQuery(ContentItem item)
+    {
+        var query = _installedQuery.Trim();
+        if (query.Length == 0) return true;
+        return item.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase)
+               || (item.Description ?? "").Contains(query, StringComparison.CurrentCultureIgnoreCase)
+               || (item.Filename ?? "").Contains(query, StringComparison.CurrentCultureIgnoreCase);
+    }
+
+    private async void OnInstalledQueryChanged(object sender, TextChangedEventArgs e)
+    {
+        var text = (InstalledQuery.Text ?? "").Trim();
+        if (string.Equals(text, _installedQuery, StringComparison.Ordinal)) return;
+        _installedQuery = text;
+        await ReloadInstalledAsync();
+    }
+
     private async void OnFilterAllClick(object sender, RoutedEventArgs e) { _installedFilter = "all"; await ReloadInstalledAsync(); }
     private async void OnFilterModClick(object sender, RoutedEventArgs e) { _installedFilter = "mod"; await ReloadInstalledAsync(); }
     private async void OnFilterPackClick(object sender, RoutedEventArgs e) { _installedFilter = "pack"; await ReloadInstalledAsync(); }
@@ -4719,6 +6028,158 @@ public partial class MainWindow : Window
         {
             Toast(exc.Message, true);
         }
+    }
+
+    private async void OnPickVersionClick(object sender, RoutedEventArgs e)
+    {
+        if (_api is null || sender is not Button { Tag: InstalledCard card }) return;
+        var item = card.Data;
+        if (!item.CanPickVersion) return;
+        try
+        {
+            Toast("Загружаю список версий…");
+            var kind = Uri.EscapeDataString(item.Kind ?? "mod");
+            var projectId = Uri.EscapeDataString(item.ProjectId);
+            var root = await _api.GetAsync($"/api/mods/versions?project_id={projectId}&kind={kind}");
+            var rows = new List<VersionRow>();
+            foreach (var version in root.Arr("versions"))
+            {
+                var id = version.Str("id");
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                var fits = version.Bool("fits");
+                var label = version.Str("version", id);
+                var kindMark = version.Str("type") == "release" ? "" : " · " + version.Str("type");
+                var fitMark = fits ? "" : " · не под эту версию игры";
+                rows.Add(new VersionRow(id, label + kindMark + fitMark, label == item.Version, fits));
+            }
+            if (rows.Count == 0)
+            {
+                Toast("У этого мода нет доступных версий", true);
+                return;
+            }
+            var picked = ShowVersionDialog(card.Title, rows);
+            if (picked is null || picked.IsCurrent) return;
+            await _api.PostAsync("/api/mods/version", new
+            {
+                project_id = item.ProjectId,
+                version_id = picked.Id,
+                kind = item.Kind,
+            });
+            await ReloadInstalledAsync();
+            Toast("Версия изменена: " + picked.Id);
+        }
+        catch (Exception exc)
+        {
+            Toast(exc.Message, true);
+        }
+    }
+
+    /// <summary>Строка списка версий в окне выбора.</summary>
+    private sealed record VersionRow(string Id, string Label, bool IsCurrent, bool Fits)
+    {
+        public override string ToString() => IsCurrent ? "✓ " + Label : Label;
+    }
+
+    private VersionRow? ShowVersionDialog(string title, List<VersionRow> rows)
+    {
+        var window = new Window
+        {
+            Title = "Версия: " + title,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 460,
+            Height = 420,
+            ResizeMode = ResizeMode.CanResize,
+            Background = (Brush)FindResource("PanelBrush"),
+        };
+        var grid = new Grid { Margin = new Thickness(16) };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var fitsCount = rows.Count(r => r.Fits);
+        var hint = new TextBlock
+        {
+            Text = $"Подходит этой версии игры: {fitsCount} из {rows.Count}.\n"
+                   + "Выбранная версия закрепляется: автоматические обновления её не заменят.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)FindResource("MutedBrush"),
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+        Grid.SetRow(hint, 0);
+        grid.Children.Add(hint);
+
+        var list = new ListBox
+        {
+            ItemsSource = rows,
+            Background = (Brush)FindResource("CardBrush"),
+            Foreground = (Brush)FindResource("TextBrush"),
+            BorderBrush = (Brush)FindResource("LineBrush"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(4),
+        };
+        // Стандартная подсветка Windows светлая — на тёмной теме текст становится невидимым.
+        var itemStyle = new Style(typeof(ListBoxItem));
+        itemStyle.Setters.Add(new Setter(Control.ForegroundProperty, (Brush)FindResource("TextBrush")));
+        itemStyle.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
+        itemStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(6, 4, 6, 4)));
+        var trigger = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
+        trigger.Setters.Add(new Setter(Control.BackgroundProperty, (Brush)FindResource("LineBrush")));
+        trigger.Setters.Add(new Setter(Control.ForegroundProperty, (Brush)FindResource("TextBrush")));
+        itemStyle.Triggers.Add(trigger);
+        var hover = new Trigger { Property = ListBoxItem.IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Control.BackgroundProperty, (Brush)FindResource("CardBrush")));
+        itemStyle.Triggers.Add(hover);
+        list.ItemContainerStyle = itemStyle;
+        list.ItemTemplate = BuildRowTemplate();
+        var currentIndex = rows.FindIndex(r => r.IsCurrent);
+        if (currentIndex >= 0) list.SelectedIndex = currentIndex;
+        Grid.SetRow(list, 1);
+        grid.Children.Add(list);
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+        var cancel = new Button { Content = "Отмена", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
+        var apply = new Button { Content = "Поставить", Padding = new Thickness(14, 6, 14, 6) };
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(apply);
+        Grid.SetRow(buttons, 2);
+        grid.Children.Add(buttons);
+
+        VersionRow? result = null;
+        cancel.Click += (_, _) => window.Close();
+        apply.Click += (_, _) =>
+        {
+            result = list.SelectedItem as VersionRow;
+            window.Close();
+        };
+        window.Content = grid;
+        window.ShowDialog();
+        return result;
+    }
+
+    /// <summary>Шаблон строки: у текущей версии слева стоит галочка.</summary>
+    private static DataTemplate BuildRowTemplate()
+    {
+        var stack = new FrameworkElementFactory(typeof(StackPanel));
+        stack.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+
+        var mark = new FrameworkElementFactory(typeof(TextBlock));
+        mark.SetValue(TextBlock.TextProperty, "✓");
+        mark.SetValue(TextBlock.WidthProperty, 18.0);
+        mark.SetValue(TextBlock.ForegroundProperty, Brushes.LimeGreen);
+        mark.SetBinding(UIElement.VisibilityProperty, new System.Windows.Data.Binding("IsCurrent")
+        {
+            Converter = new BoolToVisibilityConverter(),
+        });
+        stack.AppendChild(mark);
+
+        var label = new FrameworkElementFactory(typeof(TextBlock));
+        label.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Label"));
+        label.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+        label.SetValue(TextBlock.ForegroundProperty, System.Windows.Media.Brushes.WhiteSmoke);
+        stack.AppendChild(label);
+
+        return new DataTemplate { VisualTree = stack };
     }
 
     // ----------------------------------------------------------------- поиск
@@ -5969,4 +7430,199 @@ public partial class MainWindow : Window
             Toast(exc.Message, true);
         }
     }
+    // -------------------------------------------------------------- обучение
+
+    private const string TutorialPathName = "tutorial-state.json";
+
+    private static string TutorialStatePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Craftunity", TutorialPathName);
+
+    private int _tutorialStep;
+    private bool _tutorialShown;
+
+    private sealed record TutorialStep(
+        string Title,
+        string Text,
+        Func<FrameworkElement?> Target,
+        Action? Prepare,
+        string Hint);
+
+    /// <summary>Шаги обучения: что показать и куда поставить подсветку.</summary>
+    private TutorialStep[] TutorialSteps() => new[]
+    {
+        new TutorialStep(
+            "Добро пожаловать в Craftunity",
+            "Лаунчер сам скачивает игру, моды и обновляется по манифесту сервера. "
+            + "Покажу основные места за несколько шагов — это займёт минуту. "
+            + "Открыть обучение снова можно в «Настройках».",
+            () => Nav, () => Nav.SelectedIndex = 0, "Слева — разделы лаунчера"),
+        new TutorialStep(
+            "Аккаунт",
+            "Здесь входят в игру. Оффлайн-аккаунт — просто ник, 3–16 символов, подходит для серверов "
+            + "без авторизации. Без аккаунта кнопка «Играть» неактивна.",
+            () => NavAccount, () => Nav.SelectedIndex = 4, "Пункт меню «Аккаунт»"),
+        new TutorialStep(
+            "Вход через ely.by",
+            "Полноценный аккаунт: введите логин (или e-mail) и пароль и нажмите «Войти через ely.by». "
+            + "Нет аккаунта — «Регистрация». После входа на главной появятся ник, скин и плащ; "
+            + "пароль нигде не сохраняется.",
+            () => ElyLoginButton, () => Nav.SelectedIndex = 4, "Кнопка входа через ely.by"),
+        new TutorialStep(
+            "Сборки",
+            "Сборка — отдельный набор модов со своей папкой игры. Переключение не трогает другие сборки. "
+            + "Правый клик по карточке открывает «Использовать», «Переименовать» и «Удалить».",
+            () => NavPacks, () => Nav.SelectedIndex = 1, "Пункт меню «Сборки»"),
+        new TutorialStep(
+            "Создание сборки",
+            "Кнопка «+» создаёт новую пустую сборку. Название задаётся сразу, а модпак сервера "
+            + "скачивается в неё автоматически — ждать ничего не нужно. Сразу после создания сборка "
+            + "становится активной, и «Играть» запускает уже её.",
+            () => PackAddButton, () => Nav.SelectedIndex = 1, "Кнопка создания сборки"),
+        new TutorialStep(
+            "Игра",
+            "«Играть» запускает выбранную сборку, «Зайти на сервер» дожидается его запуска "
+            + "и открывает подключение. Лог ниже помогает понять, что происходит.",
+            () => PlayButton, () => Nav.SelectedIndex = 0, "Кнопка запуска игры"),
+        new TutorialStep(
+            "Чат и уведомления",
+            "Общий чат, личные сообщения и объявления о купле-продаже. Колокольчик сверху "
+            + "собирает новые сообщения и предложения по вашим объявлениям.",
+            () => BellButton, () => Nav.SelectedIndex = 0, "Уведомления"),
+        new TutorialStep(
+            "Готово",
+            "Настройки — тема, память, Java, папка игры и обновление манифеста. "
+            + "Подсказку можно вызвать в любой момент кнопкой «Обучение».",
+            () => NavSettings, () => Nav.SelectedIndex = 8, "Пункт меню «Настройки»"),
+    };
+
+    private bool TutorialSeen()
+    {
+        try
+        {
+            return File.Exists(TutorialStatePath);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void MarkTutorialSeen()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(TutorialStatePath)!);
+            File.WriteAllText(TutorialStatePath, "{\"seen\":true}");
+        }
+        catch
+        {
+            // отметка не критична
+        }
+    }
+
+    private void MaybeShowTutorial(bool force = false)
+    {
+        if (TutorialLayer is null) return;
+        if (!force && TutorialSeen()) return;
+        StartTutorial();
+    }
+
+    private void OnTutorialStartClick(object sender, RoutedEventArgs e) => StartTutorial();
+
+    private void StartTutorial()
+    {
+        _tutorialStep = 0;
+        _tutorialShown = true;
+        TutorialDontShow.IsChecked = false;
+        TutorialLayer.Visibility = Visibility.Visible;
+        ShowTutorialStep();
+    }
+
+    private void ShowTutorialStep()
+    {
+        var steps = TutorialSteps();
+        if (steps.Length == 0) return;
+        _tutorialStep = Math.Clamp(_tutorialStep, 0, steps.Length - 1);
+        var step = steps[_tutorialStep];
+
+        step.Prepare?.Invoke();
+        TutorialTitle.Text = step.Title;
+        TutorialText.Text = step.Text;
+        TutorialHint.Text = step.Hint;
+        TutorialStepLabel.Text = $"{_tutorialStep + 1} из {steps.Length}";
+        TutorialProgress.Maximum = steps.Length;
+        TutorialProgress.Value = _tutorialStep + 1;
+        TutorialPrev.IsEnabled = _tutorialStep > 0;
+        TutorialNext.Content = _tutorialStep == steps.Length - 1 ? "Завершить" : "Далее";
+
+        // Подсветка ставится после перестройки макета, иначе координаты устаревают.
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            var target = step.Target();
+            if (target is not null) UpdateTutorialSpot(target);
+            PlaceTutorialCard(target);
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void UpdateTutorialSpot(FrameworkElement target)
+    {
+        if (target.ActualWidth <= 0 || target.ActualHeight <= 0)
+        {
+            TutorialSpot.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var point = target.TranslatePoint(new Point(0, 0), TutorialCanvas);
+        Canvas.SetLeft(TutorialSpot, point.X - 8);
+        Canvas.SetTop(TutorialSpot, point.Y - 8);
+        TutorialSpot.Width = target.ActualWidth + 16;
+        TutorialSpot.Height = target.ActualHeight + 16;
+        TutorialSpot.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Карточка уходит вверх, если подсвеченный элемент снизу.</summary>
+    private void PlaceTutorialCard(FrameworkElement? target)
+    {
+        TutorialCard.VerticalAlignment = VerticalAlignment.Bottom;
+        TutorialCard.HorizontalAlignment = HorizontalAlignment.Center;
+        TutorialCard.Margin = new Thickness(0, 0, 0, 40);
+        if (target is null) return;
+        var point = target.TranslatePoint(new Point(0, 0), TutorialLayer);
+        var bottom = point.Y + target.ActualHeight;
+        if (bottom > TutorialLayer.ActualHeight - 280)
+        {
+            TutorialCard.VerticalAlignment = VerticalAlignment.Top;
+            TutorialCard.Margin = new Thickness(0, Math.Max(24, point.Y - 230), 0, 0);
+        }
+    }
+
+    private void OnTutorialNextClick(object sender, RoutedEventArgs e)
+    {
+        var steps = TutorialSteps();
+        if (_tutorialStep >= steps.Length - 1)
+        {
+            CloseTutorial();
+            return;
+        }
+        _tutorialStep++;
+        ShowTutorialStep();
+    }
+
+    private void OnTutorialPrevClick(object sender, RoutedEventArgs e)
+    {
+        if (_tutorialStep <= 0) return;
+        _tutorialStep--;
+        ShowTutorialStep();
+    }
+
+    private void OnTutorialSkipClick(object sender, RoutedEventArgs e) => CloseTutorial();
+
+    private void CloseTutorial()
+    {
+        if (TutorialDontShow.IsChecked == true) MarkTutorialSeen();
+        else if (!TutorialSeen()) MarkTutorialSeen(); // прошли целиком — второй раз при запуске не мешаем
+        TutorialLayer.Visibility = Visibility.Collapsed;
+        TutorialSpot.Visibility = Visibility.Collapsed;
+    }
+
 }
