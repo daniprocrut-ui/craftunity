@@ -1,18 +1,25 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 APP_NAME = "Craftunity"
-LAUNCHER_VERSION = "1.6.10"
+LAUNCHER_VERSION = "1.6.11"
 
 GITHUB_REPO = "daniprocrut-ui/craftunity"
 DEFAULT_MANIFEST_URL = "https://daniprocrut-ui.github.io/craftunity/manifest.json"
 DEFAULT_MANIFEST_SIG_URL = "https://raw.githubusercontent.com/daniprocrut-ui/craftunity/main/docs/manifest.json.sig"
 MANIFEST_REFRESH_SECONDS = 60
-HEARTBEAT_URL = "https://craftunity-heartbeat.daniprocrut-ui.workers.dev"
+# Доступный из России прокси на Netlify поверх Cloudflare Worker:
+# домен *.workers.dev у части провайдеров не открывается.
+HEARTBEAT_URL = "https://craftunity-chat.netlify.app"
+
+# Адрес приёмника чата и объявлений. Значение можно переопределить
+# переменной CRAFTUNITY_CHAT_URL без пересборки клиента.
+CHAT_URL = os.environ.get("CRAFTUNITY_CHAT_URL", "").strip() or HEARTBEAT_URL
 LEGACY_MANIFEST_URLS = (
     "https://craftunity.mcsh.io/launcher/manifest.json",
     "https://daniprocrut-ui.github.io/craftunity/manifest.json",
@@ -34,7 +41,13 @@ AUTHLIB_INJECTOR_LATEST = "https://authlib-injector.yushi.moe/artifact/latest.js
 ELY_AUTH_ROOT = "https://authserver.ely.by/api/authlib-injector"
 ELY_SKIN_PROFILE = "https://authserver.ely.by/api/users/profiles/minecraft/{name}"
 ELY_SKIN_UPLOAD = "https://authserver.ely.by/api/mojang/profile/skin"
-MODRINTH_API = "https://api.modrinth.com/v2"
+# Адрес API каталога Modrinth. Официальный api.modrinth.com доступен не из
+# всех сетей; адрес можно заменить зеркалом без пересборки:
+#   setx CRAFTUNITY_MODRINTH_API "https://<зеркало>/v2"
+MODRINTH_API = (
+    os.environ.get("CRAFTUNITY_MODRINTH_API", "").strip()
+    or "https://api.modrinth.com/v2"
+).rstrip("/")
 
 
 def app_root() -> Path:
@@ -88,6 +101,9 @@ def state_path() -> Path:
     return data_dir() / "state.json"
 
 
+DEFAULT_CURSEFORGE_KEY = "$2a$10$R2ptjrzDjnPFXv.3KrIgeuiH/blKJ8BNnA3upwDUww4oxsA61vvDq"
+
+
 def settings_defaults() -> dict:
     return {
         "manifest_url": DEFAULT_MANIFEST_URL,
@@ -101,14 +117,13 @@ def settings_defaults() -> dict:
         "memory_mb": DEFAULT_MEMORY_MB,
         "java_path": "",
         "auto_java": True,
-        "auto_join": True,
         "close_on_launch": False,
         "show_snapshots": False,
         "theme": "dark",
         "content_view": "tiles",
         "reduce_motion": False,
         "accept_manifest": True,
-        "curseforge_key": "",
+        "curseforge_key": DEFAULT_CURSEFORGE_KEY,
         "holiday_theme": True,
         "chat_sound": True,
         "active_instance": "",
@@ -132,9 +147,13 @@ def load_json(path: Path, default: dict | None = None) -> dict:
 
 def save_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 PORTABLE_FILE = "craftunity.json"
@@ -165,10 +184,12 @@ def load_settings() -> dict:
         settings["manifest_url"] = DEFAULT_MANIFEST_URL
         if DEFAULT_MANIFEST_SIG_URL and not settings.get("manifest_sig_url"):
             settings["manifest_sig_url"] = DEFAULT_MANIFEST_SIG_URL
+    settings["curseforge_key"] = DEFAULT_CURSEFORGE_KEY
     return settings
 
 
 def save_settings(patch: dict) -> dict:
     settings = _merge(load_settings(), patch)
+    settings["curseforge_key"] = DEFAULT_CURSEFORGE_KEY
     save_json(settings_path(), settings)
     return settings
