@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 
 APP_NAME = "Craftunity"
-LAUNCHER_VERSION = "1.6.12"
+LAUNCHER_VERSION = "1.6.13"
 
 GITHUB_REPO = "daniprocrut-ui/craftunity"
 DEFAULT_MANIFEST_URL = "https://daniprocrut-ui.github.io/craftunity/manifest.json"
@@ -125,6 +125,11 @@ def settings_defaults() -> dict:
         "accept_manifest": True,
         "curseforge_key": DEFAULT_CURSEFORGE_KEY,
         "holiday_theme": True,
+        "holiday_level": "moderate",
+        "holiday_snow": True,
+        "holiday_balls": True,
+        "holiday_fir": True,
+        "holiday_sound": True,
         "chat_sound": True,
         "active_instance": "",
     }
@@ -178,7 +183,12 @@ def seed_from_portable() -> None:
 
 
 def load_settings() -> dict:
-    settings = _merge(settings_defaults(), load_json(settings_path()))
+    raw = load_json(settings_path())
+    settings = _merge(settings_defaults(), raw)
+    if "holiday_level" not in (raw or {}) and "holiday_theme" in (raw or {}):
+        settings["holiday_level"] = "moderate" if raw.get("holiday_theme") else "off"
+    if settings.get("holiday_level") not in ("off", "moderate", "festive"):
+        settings["holiday_level"] = "moderate"
     current = settings.get("manifest_url")
     if current in LEGACY_MANIFEST_URLS and DEFAULT_MANIFEST_URL not in LEGACY_MANIFEST_URLS:
         settings["manifest_url"] = DEFAULT_MANIFEST_URL
@@ -190,6 +200,8 @@ def load_settings() -> dict:
 
 def save_settings(patch: dict) -> dict:
     settings = _merge(load_settings(), patch)
+    if "holiday_level" in patch:
+        settings["holiday_theme"] = patch.get("holiday_level") != "off"
     settings["curseforge_key"] = DEFAULT_CURSEFORGE_KEY
     save_json(settings_path(), settings)
     return settings
