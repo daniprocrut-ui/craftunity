@@ -1725,14 +1725,23 @@ fetch("releases.json", { cache: "no-store" })
       })
     })
       .then(function (r) {
-        return r.json().then(function (j) {
-          return { ok: r.ok, j: j };
+        return r.text().then(function (text) {
+          var j = null;
+          try { j = JSON.parse(text); } catch (e) {}
+          return { ok: r.ok, status: r.status, j: j };
         });
       })
       .then(function (res) {
         submitBtn.disabled = false;
         submitBtn.textContent = "Отправить заявку";
-        if (!res.ok || !res.j || !res.j.ok || !res.j.id) throw new Error("bad");
+        if (!res.ok || !res.j || !res.j.ok || !res.j.id) {
+          var code = res.j && res.j.error;
+          if (code === "nick") { errEl.textContent = "Ник: 3–16 символов, латиница, цифры и _."; return; }
+          if (code === "contact") { errEl.textContent = "Укажите Telegram или VK."; return; }
+          if (code === "agree") { errEl.textContent = "Нужно согласие с правилами."; return; }
+          errEl.textContent = "Сервер заявок не принял заявку (код " + res.status + "). Обновите страницу (Ctrl+F5) и попробуйте снова.";
+          return;
+        }
         var saved = { id: res.j.id, nick: nick, ts: Date.now() };
         save(saved);
         showPending(saved);
@@ -1741,7 +1750,7 @@ fetch("releases.json", { cache: "no-store" })
       .catch(function () {
         submitBtn.disabled = false;
         submitBtn.textContent = "Отправить заявку";
-        errEl.textContent = "Не удалось отправить заявку. Проверьте интернет и попробуйте снова.";
+        errEl.textContent = "Нет связи с сервером заявок. Проверьте интернет и попробуйте снова.";
       });
   });
 
