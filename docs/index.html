@@ -1625,6 +1625,15 @@ fetch("releases.json", { cache: "no-store" })
     fetch(APPLY_API + "/apply/status?id=" + encodeURIComponent(saved.id), { cache: "no-store" })
       .then(function (r) {
         if (r.status === 404) {
+          // KV может отдавать старые данные несколько секунд после записи:
+          // свежую заявку не сбрасываем, а продолжаем опрашивать.
+          if (saved.ts && Date.now() - saved.ts < 120000) {
+            showPending(saved);
+            if (!pollTimer) {
+              pollTimer = setInterval(function () { checkStatus(saved); }, 5000);
+            }
+            return null;
+          }
           clearSaved();
           showForm();
           return null;
@@ -1724,7 +1733,7 @@ fetch("releases.json", { cache: "no-store" })
         submitBtn.disabled = false;
         submitBtn.textContent = "Отправить заявку";
         if (!res.ok || !res.j || !res.j.ok || !res.j.id) throw new Error("bad");
-        var saved = { id: res.j.id, nick: nick };
+        var saved = { id: res.j.id, nick: nick, ts: Date.now() };
         save(saved);
         showPending(saved);
         checkStatus(saved);
