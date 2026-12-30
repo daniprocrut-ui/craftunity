@@ -185,6 +185,9 @@
       .then(function (j) {
         if (!j || !j.ok) throw new Error("bad response");
         loadList();
+        // KV может отдать старый список несколько секунд: обновим ещё раз
+        setTimeout(loadList, 4000);
+        setTimeout(loadList, 10000);
       })
       .catch(function (e) {
         btn.disabled = false;
