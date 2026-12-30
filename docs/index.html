@@ -894,7 +894,13 @@
     font: inherit;
     font-size: 15px;
     outline: none;
+    color-scheme: dark;
   }
+  .gf-field select option {
+    background: var(--card-solid);
+    color: var(--text);
+  }
+  .gate { color-scheme: dark; }
   .gf-field textarea { min-height: 84px; resize: vertical; }
   .gf-field input:focus, .gf-field select:focus, .gf-field textarea:focus { border-color: var(--accent); }
   .gf-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
