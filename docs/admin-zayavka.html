@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#08090c">
+<meta name="robots" content="noindex">
+<title>Craftunity — заявки</title>
+<style>
+  :root {
+    --bg: #08090c;
+    --card-solid: #11141b;
+    --line: rgba(255, 255, 255, 0.085);
+    --line-strong: rgba(255, 255, 255, 0.16);
+    --text: #f2f5fb;
+    --text-soft: #c3cbdb;
+    --muted: #838da3;
+    --accent: #ff8a3d;
+    --accent-soft: rgba(255, 138, 61, 0.14);
+    --warning: #fbc64a;
+    --ok: #7ee2a8;
+    --err: #ff8f80;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: radial-gradient(120% 80% at 50% -10%, #131a2e, transparent 65%), var(--bg);
+    color: var(--text);
+    font-family: "Inter", -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    padding: 28px 16px 64px;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 14.5px; margin: 0 0 18px; }
+  .panel {
+    background: var(--card-solid);
+    border: 1px solid var(--line-strong);
+    border-radius: 16px;
+    padding: 18px;
+    margin-bottom: 14px;
+  }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  input[type=password], input[type=text] {
+    flex: 1 1 240px;
+    min-width: 0;
+    background: rgba(255, 255, 255, 0.045);
+    color: var(--text);
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font: inherit;
+    font-size: 15px;
+    outline: none;
+  }
+  input:focus { border-color: var(--accent); }
+  button {
+    background: var(--accent);
+    color: #1a0f05;
+    border: 0;
+    border-radius: 10px;
+    padding: 10px 16px;
+    font: inherit;
+    font-weight: 650;
+    font-size: 14.5px;
+    cursor: pointer;
+  }
+  button.secondary { background: rgba(255, 255, 255, 0.06); color: var(--text); border: 1px solid var(--line-strong); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .msg { color: var(--muted); font-size: 14px; margin: 10px 0 0; min-height: 1.2em; }
+  .msg.err { color: var(--err); }
+  .item { border-top: 1px solid var(--line); padding: 14px 0; }
+  .item:first-child { border-top: 0; }
+  .item-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .nick { font-weight: 650; font-size: 16px; }
+  .status {
+    font-size: 12.5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    color: var(--text-soft);
+  }
+  .status.pending { color: var(--warning); border-color: rgba(251, 198, 74, 0.4); background: rgba(251, 198, 74, 0.08); }
+  .status.approved { color: var(--ok); border-color: rgba(126, 226, 168, 0.4); background: rgba(126, 226, 168, 0.08); }
+  .status.rejected { color: var(--err); border-color: rgba(255, 143, 128, 0.4); background: rgba(255, 143, 128, 0.08); }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px 16px; font-size: 14px; color: var(--text-soft); }
+  .fields b { color: var(--muted); font-weight: 500; }
+  .motiv { margin: 8px 0 0; font-size: 14px; color: var(--text-soft); white-space: pre-wrap; word-break: break-word; }
+  .item-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .mono { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+  footer { margin-top: 24px; color: var(--muted); font-size: 13px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Заявки на доступ</h1>
+  <p class="sub">Одобренные заявки открывают сайт с лаунчером. Нужен токен <code>READ_TOKEN</code> воркера — он хранится только в этом браузере.</p>
+
+  <div class="panel">
+    <div class="row">
+      <input id="token" type="password" placeholder="READ_TOKEN" autocomplete="off">
+      <button id="load" type="button">Загрузить заявки</button>
+      <button id="refresh" class="secondary" type="button">Обновить</button>
+    </div>
+    <p class="msg" id="msg"></p>
+  </div>
+
+  <div class="panel" id="list-panel" hidden>
+    <div id="list"></div>
+    <p class="msg" id="empty" hidden>Заявок пока нет.</p>
+  </div>
+
+  <footer>
+    <a href="./">← Вернуться на сайт</a>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var API = "https://craftunity-heartbeat.daniprocrut-ui.workers.dev";
+  var TOKEN_KEY = "craftunity_admin_token";
+  var tokenEl = document.getElementById("token");
+  var msgEl = document.getElementById("msg");
+  var listPanel = document.getElementById("list-panel");
+  var listEl = document.getElementById("list");
+  var emptyEl = document.getElementById("empty");
+
+  try {
+    tokenEl.value = localStorage.getItem(TOKEN_KEY) || "";
+  } catch (e) {}
+
+  function setMsg(text, isErr) {
+    msgEl.textContent = text;
+    msgEl.className = isErr ? "msg err" : "msg";
+  }
+
+  function fmtDate(ts) {
+    if (!ts) return "—";
+    var d = new Date(Number(ts) * 1000);
+    if (isNaN(d.getTime())) return "—";
+    var dd = String(d.getDate()).padStart(2, "0");
+    var mm = String(d.getMonth() + 1).padStart(2, "0");
+    return dd + "." + mm + "." + d.getFullYear() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function make(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function field(label, value) {
+    var div = make("div");
+    div.appendChild(make("b", null, label + ": "));
+    div.appendChild(document.createTextNode(String(value || "—")));
+    return div;
+  }
+
+  function token() {
+    return tokenEl.value.trim();
+  }
+
+  function decide(id, action, btn) {
+    var t = token();
+    if (!t) {
+      setMsg("Укажите токен READ_TOKEN.", true);
+      return;
+    }
+    btn.disabled = true;
+    fetch(API + "/apply/decide", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Token": t },
+      body: JSON.stringify({ id: id, action: action })
+    })
+      .then(function (r) {
+        if (r.status === 403) throw new Error("forbidden");
+        if (r.status === 404) throw new Error("not found");
+        return r.json();
+      })
+      .then(function (j) {
+        if (!j || !j.ok) throw new Error("bad response");
+        loadList();
+      })
+      .catch(function (e) {
+        btn.disabled = false;
+        setMsg(e.message === "forbidden" ? "Токен не подошёл (403)." : "Не удалось сохранить решение.", true);
+      });
+  }
+
+  function render(items) {
+    listEl.innerHTML = "";
+    if (!items.length) {
+      emptyEl.hidden = false;
+      return;
+    }
+    emptyEl.hidden = true;
+    items.forEach(function (item) {
+      var box = make("div", "item");
+      var head = make("div", "item-head");
+      head.appendChild(make("span", "nick", item.nick || "без ника"));
+      var status = item.status || "pending";
+      head.appendChild(make("span", "status " + status, status === "approved" ? "принята" : status === "rejected" ? "отклонена" : "на рассмотрении"));
+      head.appendChild(make("span", "mono", fmtDate(item.created_at)));
+      box.appendChild(head);
+
+      var fields = make("div", "fields");
+      fields.appendChild(field("Контакт", item.contact));
+      fields.appendChild(field("Возраст", item.age));
+      fields.appendChild(field("Опыт", item.exp));
+      fields.appendChild(field("Время", item.time));
+      fields.appendChild(field("Часов/нед", item.hours));
+      box.appendChild(fields);
+
+      if (item.motivation) box.appendChild(make("p", "motiv", item.motivation));
+      box.appendChild(make("p", "mono", "id: " + item.id));
+
+      if (status === "pending") {
+        var actions = make("div", "item-actions");
+        var okBtn = make("button", null, "Принять");
+        okBtn.type = "button";
+        okBtn.addEventListener("click", function () { decide(item.id, "approved", okBtn); });
+        var noBtn = make("button", "secondary", "Отклонить");
+        noBtn.type = "button";
+        noBtn.addEventListener("click", function () { decide(item.id, "rejected", noBtn); });
+        actions.appendChild(okBtn);
+        actions.appendChild(noBtn);
+        box.appendChild(actions);
+      }
+      listEl.appendChild(box);
+    });
+  }
+
+  function loadList() {
+    var t = token();
+    if (!t) {
+      setMsg("Укажите токен READ_TOKEN.", true);
+      return;
+    }
+    try {
+      localStorage.setItem(TOKEN_KEY, t);
+    } catch (e) {}
+    setMsg("Загружаю...", false);
+    fetch(API + "/apply/list", {
+      headers: { "X-Token": t },
+      cache: "no-store"
+    })
+      .then(function (r) {
+        if (r.status === 403) throw new Error("forbidden");
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (j) {
+        if (!j || !j.ok || !Array.isArray(j.items)) throw new Error("bad response");
+        listPanel.hidden = false;
+        render(j.items);
+        setMsg("Заявок: " + j.items.length, false);
+      })
+      .catch(function (e) {
+        setMsg(e.message === "forbidden" ? "Токен не подошёл (403)." : "Не удалось загрузить заявки.", true);
+      });
+  }
+
+  document.getElementById("load").addEventListener("click", loadList);
+  document.getElementById("refresh").addEventListener("click", loadList);
+  tokenEl.addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") loadList();
+  });
+
+  if (tokenEl.value) loadList();
+})();
+</script>
+</body>
+</html>

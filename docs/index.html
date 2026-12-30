@@ -854,9 +854,138 @@
     html { scroll-behavior: auto; }
     .btn { transition: none; }
   }
+
+  /* ---------- шлюз заявок ---------- */
+  body.gated { overflow: hidden; }
+  body.gated .wrap { display: none; }
+  .gate {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    overflow-y: auto;
+    padding: 32px 16px 48px;
+    background:
+      radial-gradient(120% 80% at 50% -10%, color-mix(in srgb, var(--bg-glow) 90%, transparent), transparent 65%),
+      var(--bg);
+  }
+  body.gated .gate { display: block; }
+  .gate-card {
+    max-width: 620px;
+    margin: 0 auto;
+    background: var(--card-solid);
+    border: 1px solid var(--line-strong);
+    border-radius: 20px;
+    padding: 26px;
+  }
+  .gate-brand { display: flex; align-items: center; gap: 10px; font-weight: 650; margin-bottom: 18px; }
+  .gate-card h2 { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.02em; }
+  .gate-card .sub { margin: 0 0 18px; color: var(--muted); font-size: 14.5px; }
+  .gf-field { margin-bottom: 14px; }
+  .gf-field label { display: block; font-weight: 550; font-size: 14px; margin-bottom: 6px; }
+  .gf-field .opt { color: var(--muted); font-weight: 400; font-size: 12.5px; margin-left: 4px; }
+  .gf-field input, .gf-field select, .gf-field textarea {
+    width: 100%;
+    background: rgba(255, 255, 255, 0.045);
+    color: var(--text);
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font: inherit;
+    font-size: 15px;
+    outline: none;
+  }
+  .gf-field textarea { min-height: 84px; resize: vertical; }
+  .gf-field input:focus, .gf-field select:focus, .gf-field textarea:focus { border-color: var(--accent); }
+  .gf-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .gf-check { display: flex; gap: 9px; align-items: flex-start; font-size: 14px; color: var(--text-soft); margin: 6px 0 0; font-weight: 400; }
+  .gf-check input { margin-top: 3px; accent-color: var(--accent); }
+  .gf-error { color: #ff8f80; font-size: 14px; min-height: 1.2em; margin: 10px 0 0; }
+  .gate .btn { width: 100%; margin-top: 14px; }
+  .gate-id { font-family: var(--mono); font-size: 13px; color: var(--muted); margin: 8px 0 14px; }
+  @media (max-width: 640px) {
+    .gate { padding: 16px 12px 40px; }
+    .gate-card { padding: 20px; border-radius: 16px; }
+    .gf-row { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
-<body>
+<body class="gated">
+  <div class="gate" id="gate">
+    <div class="gate-card">
+      <div class="gate-brand"><span class="brand-mark" aria-hidden="true"></span>Craftunity</div>
+
+      <div id="gate-form-view">
+        <h2>Заявка на доступ</h2>
+        <p class="sub">Заполните анкету. Администратор проверит её и откроет сайт с лаунчером.</p>
+        <form id="gate-form" novalidate>
+          <div class="gf-field">
+            <label for="gf-nick">Игровой ник</label>
+            <input id="gf-nick" type="text" maxlength="16" autocomplete="off" placeholder="Например: SteveCraft">
+          </div>
+          <div class="gf-field">
+            <label for="gf-contact">Telegram или VK</label>
+            <input id="gf-contact" type="text" maxlength="128" autocomplete="off" placeholder="@username или vk.com/id123">
+          </div>
+          <div class="gf-row">
+            <div class="gf-field">
+              <label for="gf-age">Возраст <span class="opt">необязательно</span></label>
+              <input id="gf-age" type="number" min="1" max="99" inputmode="numeric" placeholder="16">
+            </div>
+            <div class="gf-field">
+              <label for="gf-exp">Опыт в Minecraft</label>
+              <select id="gf-exp">
+                <option value="">Выберите</option>
+                <option value="new">Новичок, только начинаю</option>
+                <option value="some">Играл(а) немного</option>
+                <option value="pro">Опытный игрок</option>
+                <option value="build">Больше по стройке и редстоуну</option>
+              </select>
+            </div>
+          </div>
+          <div class="gf-row">
+            <div class="gf-field">
+              <label for="gf-time">Когда играете</label>
+              <select id="gf-time">
+                <option value="">Выберите</option>
+                <option value="morning">Утро (до 12:00)</option>
+                <option value="day">День (12:00–18:00)</option>
+                <option value="evening">Вечер (18:00–23:00)</option>
+                <option value="night">Ночь (после 23:00)</option>
+                <option value="mixed">По-разному</option>
+              </select>
+            </div>
+            <div class="gf-field">
+              <label for="gf-hours">Часов в неделю</label>
+              <select id="gf-hours">
+                <option value="">Выберите</option>
+                <option value="1-3">1–3 часа</option>
+                <option value="4-7">4–7 часов</option>
+                <option value="8-14">8–14 часов</option>
+                <option value="15+">15+ часов</option>
+              </select>
+            </div>
+          </div>
+          <div class="gf-field">
+            <label for="gf-motivation">Почему хотите играть у нас <span class="opt">необязательно</span></label>
+            <textarea id="gf-motivation" maxlength="1500" placeholder="Пара предложений о себе: что любите строить, с кем играете."></textarea>
+          </div>
+          <label class="gf-check"><input id="gf-agree" type="checkbox"> <span>Согласен(на) с правилами CraftUnity и обработкой ника и контакта для рассмотрения заявки.</span></label>
+          <p class="gf-error" id="gf-error" role="alert"></p>
+          <button class="btn" id="gf-submit" type="submit">Отправить заявку</button>
+        </form>
+      </div>
+
+      <div id="gate-status-view" hidden>
+        <h2 id="gate-status-title">Заявка на рассмотрении</h2>
+        <p class="sub" id="gate-status-text">Администратор проверит заявку. Страница откроется автоматически, когда её примут.</p>
+        <p class="gate-id" id="gate-status-id"></p>
+        <button class="btn secondary" id="gate-refresh" type="button">Проверить статус</button>
+        <button class="btn" id="gate-new" type="button" hidden>Заполнить новую анкету</button>
+      </div>
+    </div>
+  </div>
+
   <div class="wrap">
     <div class="topbar">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Craftunity</div>
@@ -1404,6 +1533,210 @@ fetch("releases.json", { cache: "no-store" })
       document.addEventListener("keydown", onKey);
     });
   });
+})();
+
+// ---------- шлюз заявок ----------
+(function () {
+  var APPLY_API = "https://craftunity-heartbeat.daniprocrut-ui.workers.dev";
+  var STORE_KEY = "craftunity_apply_v1";
+
+  var gate = document.getElementById("gate");
+  var formView = document.getElementById("gate-form-view");
+  var statusView = document.getElementById("gate-status-view");
+  var form = document.getElementById("gate-form");
+  var errEl = document.getElementById("gf-error");
+  var submitBtn = document.getElementById("gf-submit");
+  var titleEl = document.getElementById("gate-status-title");
+  var textEl = document.getElementById("gate-status-text");
+  var idEl = document.getElementById("gate-status-id");
+  var refreshBtn = document.getElementById("gate-refresh");
+  var newBtn = document.getElementById("gate-new");
+
+  var pollTimer = null;
+
+  function loadSaved() {
+    try {
+      return JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function save(data) {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(data));
+    } catch (e) {}
+  }
+
+  function clearSaved() {
+    try {
+      localStorage.removeItem(STORE_KEY);
+    } catch (e) {}
+  }
+
+  function unlock() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    document.body.classList.remove("gated");
+    gate.hidden = true;
+  }
+
+  function showForm() {
+    document.body.classList.add("gated");
+    gate.hidden = false;
+    formView.hidden = false;
+    statusView.hidden = true;
+    errEl.textContent = "";
+  }
+
+  function showPending(saved) {
+    document.body.classList.add("gated");
+    gate.hidden = false;
+    formView.hidden = true;
+    statusView.hidden = false;
+    titleEl.textContent = "Заявка на рассмотрении";
+    textEl.textContent = "Администратор проверит заявку. Страница откроется автоматически, когда её примут.";
+    idEl.textContent = "Номер заявки: " + saved.id;
+    refreshBtn.hidden = false;
+    newBtn.hidden = true;
+  }
+
+  function showRejected(saved) {
+    document.body.classList.add("gated");
+    gate.hidden = false;
+    formView.hidden = true;
+    statusView.hidden = false;
+    titleEl.textContent = "Заявка отклонена";
+    textEl.textContent = "Администратор отклонил заявку. Можно заполнить новую анкету.";
+    idEl.textContent = "Номер заявки: " + saved.id;
+    refreshBtn.hidden = true;
+    newBtn.hidden = false;
+  }
+
+  function checkStatus(saved) {
+    fetch(APPLY_API + "/apply/status?id=" + encodeURIComponent(saved.id), { cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 404) {
+          clearSaved();
+          showForm();
+          return null;
+        }
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (j) {
+        if (!j) return;
+        if (!j.ok || typeof j.status !== "string") throw new Error("bad status");
+        if (j.status === "approved") {
+          unlock();
+          return;
+        }
+        if (j.status === "rejected") {
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+          showRejected(saved);
+          return;
+        }
+        showPending(saved);
+        if (!pollTimer) {
+          pollTimer = setInterval(function () { checkStatus(saved); }, 10000);
+        }
+      })
+      .catch(function () {
+        if (!statusView.hidden) {
+          textEl.textContent = "Не удалось проверить статус. Проверьте интернет — попробуем ещё раз.";
+        }
+      });
+  }
+
+  refreshBtn.addEventListener("click", function () {
+    var saved = loadSaved();
+    if (saved && saved.id) checkStatus(saved);
+  });
+
+  newBtn.addEventListener("click", function () {
+    clearSaved();
+    showForm();
+  });
+
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    errEl.textContent = "";
+    var nick = document.getElementById("gf-nick").value.trim();
+    var contact = document.getElementById("gf-contact").value.trim();
+    var age = document.getElementById("gf-age").value.trim();
+    var exp = document.getElementById("gf-exp").value;
+    var time = document.getElementById("gf-time").value;
+    var hours = document.getElementById("gf-hours").value;
+    var motivation = document.getElementById("gf-motivation").value.trim();
+    var agree = document.getElementById("gf-agree").checked;
+
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(nick)) {
+      errEl.textContent = "Ник: 3–16 символов, латиница, цифры и _.";
+      return;
+    }
+    if (!contact) {
+      errEl.textContent = "Укажите Telegram или VK.";
+      return;
+    }
+    if (!exp || !time || !hours) {
+      errEl.textContent = "Выберите варианты в списках.";
+      return;
+    }
+    if (!agree) {
+      errEl.textContent = "Нужно согласие с правилами.";
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Отправляем...";
+
+    fetch(APPLY_API + "/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        nick: nick,
+        contact: contact,
+        age: age,
+        exp: exp,
+        time: time,
+        hours: hours,
+        motivation: motivation,
+        agree: true
+      })
+    })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          return { ok: r.ok, j: j };
+        });
+      })
+      .then(function (res) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Отправить заявку";
+        if (!res.ok || !res.j || !res.j.ok || !res.j.id) throw new Error("bad");
+        var saved = { id: res.j.id, nick: nick };
+        save(saved);
+        showPending(saved);
+        checkStatus(saved);
+      })
+      .catch(function () {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Отправить заявку";
+        errEl.textContent = "Не удалось отправить заявку. Проверьте интернет и попробуйте снова.";
+      });
+  });
+
+  var saved = loadSaved();
+  if (saved && saved.id) {
+    showPending(saved);
+    checkStatus(saved);
+  } else {
+    showForm();
+  }
 })();
 </script>
 </body>
