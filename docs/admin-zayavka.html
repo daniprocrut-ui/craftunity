@@ -116,6 +116,7 @@
 
   <footer>
     <a href="./">← Вернуться на сайт</a>
+    <span class="mono"> · админка v3</span>
   </footer>
 </div>
 
@@ -264,7 +265,11 @@
         setMsg("Заявок: " + j.items.length, false);
       })
       .catch(function (e) {
-        setMsg(e.message === "forbidden" ? "Токен не подошёл (403)." : "Не удалось загрузить заявки.", true);
+        var m = e && e.message;
+        if (m === "forbidden") setMsg("Токен не подошёл (403).", true);
+        else if (m === "bad response") setMsg("Сервер вернул неожиданный ответ — похоже, страница из кэша. Откройте admin-zayavka.html?3 и попробуйте снова.", true);
+        else if (m && m.indexOf("HTTP ") === 0) setMsg("Сервер ответил ошибкой (" + m + ").", true);
+        else setMsg("Нет связи с сервером заявок. Проверьте интернет и обновите страницу (Ctrl+F5).", true);
       });
   }
 
