@@ -116,7 +116,7 @@
 
   <footer>
     <a href="./">← Вернуться на сайт</a>
-    <span class="mono"> · админка v3</span>
+    <span class="mono"> · админка v4</span>
   </footer>
 </div>
 
@@ -173,18 +173,16 @@
       return;
     }
     btn.disabled = true;
-    fetch(API + "/apply/decide", {
+    fetch(API + "/apply/decide?token=" + encodeURIComponent(t), {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Token": t },
+      headers: { "Content-Type": "text/plain" },
       body: JSON.stringify({ id: id, action: action })
     })
-      .then(function (r) {
-        if (r.status === 403) throw new Error("forbidden");
-        if (r.status === 404) throw new Error("not found");
-        return r.json();
-      })
-      .then(function (j) {
-        if (!j || !j.ok) throw new Error("bad response");
+      .then(readJsonResponse)
+      .then(function (res) {
+        if (res.status === 403) { btn.disabled = false; setMsg("Токен не подошёл (403).", true); return; }
+        if (res.status === 404) { btn.disabled = false; setMsg("Заявка не найдена (404).", true); return; }
+        if (!res.ok || !res.j || !res.j.ok) { btn.disabled = false; setMsg("Сервер ответил ошибкой (HTTP " + res.status + ").", true); return; }
         loadList();
         // KV может отдать старый список несколько секунд: обновим ещё раз
         setTimeout(loadList, 4000);
@@ -192,7 +190,7 @@
       })
       .catch(function (e) {
         btn.disabled = false;
-        setMsg(e.message === "forbidden" ? "Токен не подошёл (403)." : "Не удалось сохранить решение.", true);
+        setMsg("Не удалось сохранить решение (сеть: " + ((e && e.message) || "ошибка") + ").", true);
       });
   }
 
@@ -239,6 +237,14 @@
     });
   }
 
+  function readJsonResponse(r) {
+    return r.text().then(function (text) {
+      var j = null;
+      try { j = JSON.parse(text); } catch (e) {}
+      return { status: r.status, ok: r.ok, j: j };
+    });
+  }
+
   function loadList() {
     var t = token();
     if (!t) {
@@ -249,27 +255,21 @@
       localStorage.setItem(TOKEN_KEY, t);
     } catch (e) {}
     setMsg("Загружаю...", false);
-    fetch(API + "/apply/list", {
-      headers: { "X-Token": t },
-      cache: "no-store"
-    })
-      .then(function (r) {
-        if (r.status === 403) throw new Error("forbidden");
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.json();
-      })
-      .then(function (j) {
-        if (!j || !j.ok || !Array.isArray(j.items)) throw new Error("bad response");
+    fetch(API + "/apply/list?token=" + encodeURIComponent(t), { cache: "no-store" })
+      .then(readJsonResponse)
+      .then(function (res) {
+        if (res.status === 403) { setMsg("Токен не подошёл (403).", true); return; }
+        if (!res.ok) { setMsg("Сервер ответил ошибкой (HTTP " + res.status + ").", true); return; }
+        if (!res.j || !res.j.ok || !Array.isArray(res.j.items)) {
+          setMsg("Сервер вернул неожиданный ответ — похоже, страница из кэша. Откройте admin-zayavka.html?4 и попробуйте снова.", true);
+          return;
+        }
         listPanel.hidden = false;
-        render(j.items);
-        setMsg("Заявок: " + j.items.length, false);
+        render(res.j.items);
+        setMsg("Заявок: " + res.j.items.length, false);
       })
       .catch(function (e) {
-        var m = e && e.message;
-        if (m === "forbidden") setMsg("Токен не подошёл (403).", true);
-        else if (m === "bad response") setMsg("Сервер вернул неожиданный ответ — похоже, страница из кэша. Откройте admin-zayavka.html?3 и попробуйте снова.", true);
-        else if (m && m.indexOf("HTTP ") === 0) setMsg("Сервер ответил ошибкой (" + m + ").", true);
-        else setMsg("Нет связи с сервером заявок. Проверьте интернет и обновите страницу (Ctrl+F5).", true);
+        setMsg("Не удалось связаться с сервером заявок (" + ((e && e.message) || "сеть") + "). Проверьте блокировщик и обновите страницу (Ctrl+F5).", true);
       });
   }
 
